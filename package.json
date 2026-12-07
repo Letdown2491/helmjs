@@ -1,6 +1,6 @@
 {
-  "name": "helmjs",
-  "version": "0.14.4",
+  "name": "@letdown2491/helmjs",
+  "version": "0.15.0",
   "description": "The smallest hypermedia library where the server drives every state transition, and it all degrades to plain HTML",
   "type": "module",
   "main": "dist/helm.js",
@@ -8,22 +8,28 @@
   "types": "dist/index.d.ts",
   "exports": {
     ".": {
+      "types": "./dist/index.d.ts",
       "import": "./dist/helm.js",
-      "types": "./dist/index.d.ts"
+      "default": "./dist/helm.js"
     }
   },
   "files": [
     "dist"
   ],
+  "publishConfig": {
+    "access": "public"
+  },
   "scripts": {
-    "build": "esbuild src/index.ts --bundle --minify --format=esm --banner:js=\"// HelmJS v$(node -p \"require('./package.json').version\") - https://github.com/Letdown2491/helmjs\" --outfile=dist/helm.js && gzip -9nfk dist/helm.js && tsc --emitDeclarationOnly",
-    "dev": "esbuild src/index.ts --bundle --format=esm --outfile=dist/helm.js --sourcemap",
-    "watch": "esbuild src/index.ts --bundle --format=esm --outfile=dist/helm.js --sourcemap --watch",
-    "size": "esbuild src/index.ts --bundle --minify --format=esm --outfile=dist/helm.js && wc -c dist/helm.js && gzip -9nc dist/helm.js | wc -c",
+    "build": "node scripts/build.mjs",
+    "size": "node scripts/build.mjs --no-types",
+    "dev": "esbuild src/index.ts --bundle --format=iife --outfile=dist/helm.js --sourcemap",
+    "watch": "esbuild src/index.ts --bundle --format=iife --outfile=dist/helm.js --sourcemap --watch",
     "typecheck": "tsc --noEmit",
     "prepare": "git config core.hooksPath .githooks || true",
-    "pretest": "esbuild src/index.ts --bundle --format=esm --outfile=test/.build.mjs",
-    "test": "node --test test/*.test.mjs"
+    "pretest": "esbuild src/index.ts --bundle --format=iife --outfile=test/.build.mjs --log-level=warning",
+    "test": "node --test test/*.test.mjs",
+    "test:dist": "HELM_BUNDLE=../dist/helm.js node --test test/*.test.mjs",
+    "prepublishOnly": "npm run typecheck && npm test && npm run build && npm run test:dist"
   },
   "repository": {
     "type": "git",
@@ -34,9 +40,11 @@
     "url": "https://github.com/Letdown2491/helmjs/issues"
   },
   "devDependencies": {
-    "esbuild": "^0.24.0",
-    "jsdom": "^29.1.1",
-    "typescript": "^5.7.0"
+    "@gfx/zopfli": "^1.0.15",
+    "esbuild": "^0.28.2",
+    "jsdom": "^31.0.1",
+    "terser": "^5.51.4",
+    "typescript": "^5.9.3"
   },
   "keywords": [
     "hypermedia",

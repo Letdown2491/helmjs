@@ -5,7 +5,56 @@ All notable changes to HelmJS are documented here. The format is based on
 to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) (pre-1.0: minor
 versions may include breaking changes).
 
-Entries for 0.1.0–0.6.0 are reconstructed from commit history and are approximate.
+Entries for 0.1.0 to 0.6.0 are reconstructed from commit history and are approximate.
+
+## [0.15.0] - 2026-12-07
+
+This release comes out of the first full audit of HelmJS. It fixes leaks, races and places where the browser's native action slipped through, closes a few security gaps, and fixes packaging. The bundle is still smaller than 0.14.4: 6,455 B gzipped, against 6,494.
+
+### Changed (action needed)
+- **New package name: `@letdown2491/helmjs`.** The unscoped `helmjs` on npm belongs to an unrelated project, so the old install lines installed someone else's code. Install with `npm install @letdown2491/helmjs`, or load `https://unpkg.com/@letdown2491/helmjs`.
+- **The bundle is an IIFE.** Loaded with a plain `<script>`, the old ESM build put about 50 minified names on `window` (overwriting jQuery's `$`, and breaking whenever a later script declared one of them). It now defines no globals and works as a classic script, a module script, or an import.
+- **A bare number in a duration is now milliseconds everywhere.** `every 500` used to mean 500 seconds and `debounce:1s` meant 1 ms. Now `debounce`, `throttle`, `delay`, `every` and the `h-prefetch` TTL all read `300` as 300 ms and accept `ms`, `s` and `m`. Durations written with units behave as before.
+- **HelmJS's request headers go to same-origin URLs only.** `H-Request`, `H-Current-URL`, `H-Target` and `H-Selection-*` no longer leak the page URL to other origins or force a CORS preflight there. Your `h-headers` are still sent everywhere.
+- **`<form h-delete>` sends its fields.** They used to be dropped entirely (a CSRF token included); they now go in the query string, as for GET.
+- **A submit button overrides any request attribute of its form,** including `h-confirm`, `h-disable`, `h-indicator`, `h-include`, `h-push-url` and the rest, and a non-empty `h-post`/`h-put`/`h-patch`/`h-delete` value on it sets the URL, as `h-get`'s already did.
+- **Cancelling `h:init` now leaves the element unenhanced for good,** rather than retrying each time its subtree is processed again.
+
+### Fixed
+- **`debounce` and `throttle` no longer let the native submit or navigation through.** The browser default is now prevented the moment HelmJS handles the event, before the delay, so a debounced form can't submit natively and `h-confirm` can't be bypassed by a fast second click.
+- **`h-sse` connections close when their element leaves the page.** Before, every boosted navigation to a page with `h-sse` opened another connection; over HTTP/1.1, about six of them exhausted the browser's per-origin limit and every later request to the site hung.
+- **`from:` listeners, intersect observers and polling are released when their element leaves the page,** including a sentinel that never intersected. Detached elements no longer keep sending requests.
+- **`h-sync="drop"` can no longer stop an element firing for good** after a cancelled `h:before-request` or a setup error.
+- **A failed prefetch no longer breaks its link for the TTL;** the click makes a fresh request. Prefetched responses are also keyed by target, so one fetched for `#a` is never swapped into `#b`.
+- **Morph keeps mixed text and elements** (it used to keep only the first element), removes every stale attribute (it skipped every other one), and re-wires the target, so a morphed `h-post="/unlike"` posts to `/unlike` and elements that gain `h-*` attributes bind.
+- **An inline SVG `<title>` no longer becomes the page title.** The page title is applied only when a swap goes ahead, not on an error or a cancelled swap.
+- **Setup errors such as an invalid selector now raise `h:error`** instead of an unhandled rejection.
+- **A relative `H-Retarget` that misses on a 4xx/5xx still fires `h:error`** (and reverts `h-optimistic`).
+- **`h:error` and `h:swapped` reach the document when the requesting element was removed mid-request,** so `h-optimistic` reverts and app listeners see them.
+- **Indicators and disabled controls are reference-counted,** so overlapping requests don't clear them early, and controls you disabled yourself stay disabled.
+- **One malformed `href` inside `h-boost` no longer stops later links being enhanced.**
+- **Boosted forms with a `target` attribute or a cross-origin `action` stay native,** like boosted links.
+- **`h-include` serializes like a form:** unchecked boxes, disabled fields and buttons are skipped, every selected option is sent, and a container contributes all its fields.
+- **A GET form replaces its action's query string,** as a native submission does.
+- **A deferred `h:before-swap` swap from a superseded request steps aside,** and `cfg.signal` lets listeners abort their own async work.
+- **`h-optimistic`: a failed repeat click reverts to the original state.**
+- **Back/forward:** entries pushed by `append`/`prepend`/`before`/`after` swaps reload instead of duplicating content, a slower earlier restore never lands over a newer one, and a non-2xx restore or `H-Location` falls back to a real navigation instead of swapping an error page into `<body>`.
+- **`h-trigger` modifier values may contain `:`** (escaped selectors in `from:`).
+- **A cross-origin `H-Push-Url` is ignored** instead of reporting `h:error` after a successful swap.
+- **`h:sse-connect` fires when the connection opens,** not when it is created.
+- **The first history entry keeps any state already there.**
+
+### Security
+- **`h-allow-cross-origin` no longer allows `javascript:` redirects.** With the opt-in, `H-Redirect` follows only `http:` and `https:` targets.
+- **A submit button inside `[h-ignore]` can no longer override a form outside it.**
+- **Documented cross-origin exfiltration** by injected markup and the CSP `connect-src` defense.
+
+### Packaging and tooling
+- **Smaller build:** terser runs a second pass after esbuild, internal property names are mangled, and zopfli writes the gzip. All reproducible.
+- **TypeScript types ship with the package** (`HConfig`, `BeforeSwapDetail`, `HState`, `SwapStrategy`, `HttpMethod`) and no longer declare globals.
+- **CI** runs the typecheck, the tests against both the source and the minified bundle, and the dist freshness check. The pre-commit hook now checks the staged source, and `npm publish` runs everything first.
+- **49 new tests,** covering SSE, intersect, morph, `h-include`, `h-focus`, `h-replace-url`, `h-ignore`, `debounce`/`throttle`/`once`/`from:`, `h-sync="drop"`, titles, history restore and packaging. The manual demo page (`test/index.html`) gained sections for every feature since 0.8.
+- **Dev dependencies updated** (esbuild 0.28, jsdom 31); `npm audit` is clean.
 
 ## [0.14.4] - 2026-07-03
 
@@ -81,8 +130,8 @@ Entries for 0.1.0–0.6.0 are reconstructed from commit history and are approxim
   a click outside it or an Escape keypress closes it (`removeAttribute('open')`).
   Opt-in, so genuine disclosure `<details>` (FAQ expandos) are unaffected.
   Implemented as two delegated document listeners registered once, so it covers
-  every current and future `h-dismiss` element — including server-rendered ones
-  swapped in/out by helmjs — with no per-element wiring. Clicks inside the open
+  every current and future `h-dismiss` element (including server-rendered ones
+  swapped in/out by helmjs) with no per-element wiring. Clicks inside the open
   panel never dismiss (a `details.contains(target)` check), so it composes with a
   nested `<form h-post>` (an inline delete-confirm): the submit inside still
   submits, an outside click just closes it. Multiple open dropdowns all close on
@@ -95,11 +144,11 @@ Entries for 0.1.0–0.6.0 are reconstructed from commit history and are approxim
 - **`h-confirm`: a cancelled confirm no longer triggers the native submit.** On a
   `<form>` (or submit button), declining the `confirm()` dialog returned from the
   handler *before* `evt.preventDefault()` ran, so the browser performed the native
-  form submission anyway — a cancelled destructive action (a delete form) still
+  form submission anyway: a cancelled destructive action (a delete form) still
   POSTed and the page navigated/reloaded (data loss). The default is now claimed
   at the top of the trigger handler (guarded by `evt.cancelable`) the moment
-  helmjs commits to handling the event, so every early return — a declined
-  `h-confirm` and a dropped concurrent request (`h-sync="drop"`) alike — can no
+  helmjs commits to handling the event, so every early return (a declined
+  `h-confirm` and a dropped concurrent request (`h-sync="drop"`) alike) can no
   longer fall through to a native submit/navigation. Graceful degradation is
   unchanged: it's the JS-off path (the listener never binds), not a mid-handler
   bail-out.

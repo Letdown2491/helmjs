@@ -1,6 +1,6 @@
 import { test, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
-import { reset, mount, setRouter, captured, tick, $, window } from './harness.mjs'
+import { reset, mount, setRouter, captured, tick, $, window, observers } from './harness.mjs'
 
 const click = (el) => el.dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }))
 const submit = (form) => form.dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }))
@@ -42,7 +42,7 @@ test('degradation: anchor with href IS enhanced (fetch fires, no native nav)', a
 
 // ---------------------------------------------------------------------------
 // Bare-element mutating methods: h-post/h-put/h-patch/h-delete bind on any
-// element, not just <form> — the URL is the h-{method} value (mirroring h-get),
+// element, not just <form>: the URL is the h-{method} value (mirroring h-get),
 // the body is null (data rides the query string), and click is the default
 // trigger. Regression guard: bare <button h-post> used to go inert.
 // ---------------------------------------------------------------------------
@@ -111,7 +111,7 @@ test('bare <button h-post h-sync="abort"> carries an abort signal', async () => 
 })
 
 // ---------------------------------------------------------------------------
-// h-confirm: a declined confirm must fully cancel — no helmjs request AND no
+// h-confirm: a declined confirm must fully cancel: no helmjs request AND no
 // fall-through to the browser's native submit/navigation (destructive-action
 // data-loss guard).
 // ---------------------------------------------------------------------------
@@ -449,9 +449,11 @@ test('OOB element swaps into the element with the matching id', async () => {
 test('default swap replaces innerHTML (inner), not append/morph', async () => {
   setRouter(() => ({ body: '<p>new</p>' }))
   mount('<a id="a" href="/x" h-get h-target="#out">Go</a><div id="out"><p>old</p></div>')
+  const old = $('#out p')
   click($('#a'))
   await tick(10)
-  assert.equal($('#out').innerHTML, '<p>new</p>')
+  assert.equal($('#out').innerHTML, '<p>new</p>')     // not appended
+  assert.notEqual($('#out p'), old, 'inner replaces the node; morph would have kept it')
 })
 
 test('unknown h-swap value falls back to inner (not a silent no-op)', async () => {
@@ -552,11 +554,18 @@ test('data-h-busy is cleared even when the request errors', async () => {
 test('background triggers (every/load/intersect) do not set data-h-busy', async () => {
   setRouter(() => ({ body: '<p>tick</p>' }))
   let busies = 0
-  window.document.addEventListener('h:busy', () => busies++)
-  mount('<div id="d" h-get="/poll" h-trigger="load" h-target="#out"></div><div id="out"></div>')
-  await tick(10) // load fires on a microtask, then the request settles
-  // The fetch happened, but the background trigger never flipped the flag.
-  assert.ok(captured.fetches.some((f) => f.url.includes('/poll')))
+  const onBusy = () => busies++
+  window.document.addEventListener('h:busy', onBusy)
+  const root = mount(`
+    <div id="l" h-get="/load" h-trigger="load" h-target="#out"></div>
+    <div id="e" h-get="/every" h-trigger="every 20ms" h-target="#out"></div>
+    <div id="i" h-get="/seen" h-trigger="intersect" h-target="#out"></div><div id="out"></div>`)
+  observers.at(-1).enter($('#i'))
+  await tick(50) // load fires on a microtask, every ticks, intersect fired above
+  root.remove()
+  window.document.removeEventListener('h:busy', onBusy)
+  // Each background trigger fetched, but none flipped the flag.
+  for (const u of ['/load', '/every', '/seen']) assert.ok(captured.fetches.some((f) => f.url === u), u)
   assert.equal(busies, 0)
   assert.equal(busy(), false)
 })
@@ -1342,7 +1351,7 @@ const withViewTransition = (impl) => {
 // A transition that runs the callback and resolves cleanly.
 const okVT = (cb) => (cb(), { updateCallbackDone: Promise.resolve(), ready: Promise.resolve(), finished: Promise.resolve() })
 
-test('view transition: OFF by default — swaps instantly, no transition', async () => {
+test('view transition: OFF by default: swaps instantly, no transition', async () => {
   const { calls, restore } = withViewTransition(okVT)
   try {
     setRouter(() => ({ body: '<p>swapped</p>' }))
@@ -1716,7 +1725,7 @@ test('h-dismiss: a single outside click closes every open dropdown', () => {
   assert.equal($('#b').hasAttribute('open'), false)
 })
 
-test('h-dismiss: composes with a nested form — submit inside submits and keeps it open', async () => {
+test('h-dismiss: composes with a nested form: submit inside submits and keeps it open', async () => {
   setRouter(() => ({ body: '<p>done</p>' }))
   mount('<details id="d" h-dismiss open><summary>Confirm</summary><form id="f" action="/thing/delete" method="post" h-post h-target="#out"><button id="del" type="submit">Delete</button></form></details><div id="out"></div>')
   submitBy($('#f'), $('#del'))
