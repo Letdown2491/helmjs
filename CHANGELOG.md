@@ -7,6 +7,15 @@ versions may include breaking changes).
 
 Entries for 0.1.0 to 0.6.0 are reconstructed from commit history and are approximate.
 
+## [0.16.0] - 2026-12-07
+
+Three opt-in interaction attributes that let a shared design work without app-specific script. Each needs no request and falls back to plain HTML with JS off. The bundle grows to 6,985 B gzipped.
+
+### Added
+- **`h-scroll-up`: back-to-top pills.** Sets a class (the value, else `h-scroll-up`) while the page is scrolled away from the top and the last scroll went up. One passive scroll listener; content swapped in later picks up the current state. (#1)
+- **`h-contextmenu="<popover id>"`: context menus.** Right-click opens the named popover at the pointer instead of the browser's menu, kept inside the viewport; a keyboard-opened context menu opens under the element; Shift+right-click keeps the native menu. (#2)
+- **`h-key`: keyboard shortcuts.** Binds keys to links, buttons and fields in `aria-keyshortcuts` syntax (`n`, `/ Control+k`, `Escape`). Single-character shortcuts never fire while typing; the value is mirrored into `aria-keyshortcuts` for assistive technology. (#3)
+
 ## [0.15.0] - 2026-12-07
 
 This release comes out of the first full audit of HelmJS. It fixes leaks, races and places where the browser's native action slipped through, closes a few security gaps, and fixes packaging. The bundle is still smaller than 0.14.4: 6,455 B gzipped, against 6,494.

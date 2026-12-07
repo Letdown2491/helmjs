@@ -65,6 +65,7 @@ for (const k of [
 globalThis.window = window
 // Window-level functions the bundle calls bare, as browsers allow.
 for (const k of ['addEventListener', 'removeEventListener', 'scrollTo']) globalThis[k] = (...a) => window[k](...a)
+for (const k of ['scrollY', 'innerWidth', 'innerHeight']) Object.defineProperty(globalThis, k, { configurable: true, get: () => window[k] })
 
 // jsdom has neither IntersectionObserver nor EventSource. These stubs record
 // every instance so tests can drive them: `io.enter(el)` reports an

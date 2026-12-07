@@ -1,0 +1,151 @@
+// h-scroll-up (#1), h-contextmenu (#2) and h-key (#3): client-side interaction
+// attributes that need no request.
+import { test, beforeEach } from 'node:test'
+import assert from 'node:assert/strict'
+import { reset, mount, tick, $, window } from './harness.mjs'
+
+const doc = window.document
+beforeEach(() => { reset(); scrollToY(0) })
+
+// ---------------------------------------------------------------------------
+// h-scroll-up
+// ---------------------------------------------------------------------------
+
+function scrollToY(y) {
+  Object.defineProperty(window, 'scrollY', { configurable: true, value: y })
+  window.dispatchEvent(new window.Event('scroll'))
+}
+
+test('h-scroll-up: set while scrolling up away from the top, cleared going down or at the top', () => {
+  mount('<a id="pill" href="#top" h-scroll-up>Top</a>')
+  const pill = $('#pill')
+  scrollToY(800)
+  assert.equal(pill.classList.contains('h-scroll-up'), false, 'scrolling down')
+  scrollToY(600)
+  assert.equal(pill.classList.contains('h-scroll-up'), true, 'scrolling up, away from the top')
+  scrollToY(700)
+  assert.equal(pill.classList.contains('h-scroll-up'), false, 'down again')
+  scrollToY(300)
+  assert.equal(pill.classList.contains('h-scroll-up'), true)
+  scrollToY(0)
+  assert.equal(pill.classList.contains('h-scroll-up'), false, 'at the top')
+})
+
+test('h-scroll-up: a value names the class, and content swapped in picks up the current state', () => {
+  scrollToY(900)
+  scrollToY(500)
+  mount('<a id="pill" href="#top" h-scroll-up="show">Top</a>')
+  assert.equal($('#pill').className, 'show')
+})
+
+// ---------------------------------------------------------------------------
+// h-contextmenu
+// ---------------------------------------------------------------------------
+
+const rightClick = (el, init = {}) => {
+  const e = new window.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 40, clientY: 50, ...init })
+  el.dispatchEvent(e)
+  return e
+}
+// jsdom has no Popover API; give the menu a minimal one.
+const popover = (el) => {
+  el.shown = 0
+  el.showPopover = () => { el.shown++ }
+  return el
+}
+
+test('h-contextmenu: right-click opens the named popover at the pointer instead of the browser menu', () => {
+  mount('<article id="card" h-contextmenu="card-menu"><p id="text">note</p></article><div id="card-menu" popover>menu</div>')
+  const menu = popover($('#card-menu'))
+  const e = rightClick($('#text'))
+  assert.equal(e.defaultPrevented, true)
+  assert.equal(menu.shown, 1)
+  assert.equal(menu.style.left, '40px')
+  assert.equal(menu.style.top, '50px')
+  assert.equal(menu.style.margin, '0px')
+})
+
+test('h-contextmenu: Shift+right-click, a missing popover, and no Popover API all keep the browser menu', () => {
+  mount(`<div id="a" h-contextmenu="m">a</div><div id="m" popover>m</div>
+    <div id="b" h-contextmenu="nope">b</div>
+    <div id="c" h-contextmenu="plain">c</div><div id="plain">no popover api</div>`)
+  popover($('#m'))
+  assert.equal(rightClick($('#a'), { shiftKey: true }).defaultPrevented, false)
+  assert.equal(rightClick($('#b')).defaultPrevented, false)
+  assert.equal(rightClick($('#c')).defaultPrevented, false)
+})
+
+test('h-contextmenu: a keyboard-opened menu (no pointer position) opens under the element', () => {
+  mount('<button id="t" h-contextmenu="m">t</button><div id="m" popover>m</div>')
+  const menu = popover($('#m'))
+  $('#t').getBoundingClientRect = () => ({ left: 12, bottom: 34 })
+  rightClick($('#t'), { clientX: 0, clientY: 0 })
+  assert.equal(menu.style.left, '12px')
+  assert.equal(menu.style.top, '34px')
+})
+
+test('h-contextmenu: ignored inside [h-ignore]', () => {
+  mount('<div h-ignore><p id="t" h-contextmenu="m">user content</p></div><div id="m" popover>m</div>')
+  popover($('#m'))
+  assert.equal(rightClick($('#t')).defaultPrevented, false)
+})
+
+// ---------------------------------------------------------------------------
+// h-key
+// ---------------------------------------------------------------------------
+
+const press = (key, init = {}, target = doc.body) => {
+  const e = new window.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...init })
+  target.dispatchEvent(e)
+  return e
+}
+const clicks = (el) => { const seen = []; el.addEventListener('click', (e) => { e.preventDefault(); seen.push(e) }); return seen }
+
+test('h-key: a key clicks its element, and the shortcut is mirrored to aria-keyshortcuts', () => {
+  mount('<a id="new" href="/compose" h-key="n">New</a>')
+  const seen = clicks($('#new'))
+  assert.equal(press('n').defaultPrevented, true)
+  assert.equal(seen.length, 1)
+  assert.equal($('#new').getAttribute('aria-keyshortcuts'), 'n')
+})
+
+test('h-key: alternatives, modifiers and named keys', () => {
+  mount('<button id="s" h-key="Control+k /">Search</button><button id="x" h-key="Escape">Close</button><button id="p" h-key="Space">Play</button>')
+  const s = clicks($('#s')), x = clicks($('#x')), p = clicks($('#p'))
+  press('k')                        // no Control
+  press('k', { ctrlKey: true, altKey: true }) // extra modifier
+  assert.equal(s.length, 0)
+  press('k', { ctrlKey: true })
+  press('/')
+  assert.equal(s.length, 2)
+  press('Escape')
+  press(' ')
+  assert.equal(x.length, 1)
+  assert.equal(p.length, 1)
+})
+
+test('h-key: single-character keys never fire while typing; modified and named keys do', () => {
+  mount('<input id="q"><button id="n" h-key="n">N</button><button id="k" h-key="Control+k">K</button><button id="esc" h-key="Escape">E</button>')
+  const n = clicks($('#n')), k = clicks($('#k')), esc = clicks($('#esc'))
+  assert.equal(press('n', {}, $('#q')).defaultPrevented, false)
+  press('k', { ctrlKey: true }, $('#q'))
+  press('Escape', {}, $('#q'))
+  assert.deepEqual([n.length, k.length, esc.length], [0, 1, 1])
+})
+
+test('h-key: a form field is focused rather than clicked', () => {
+  mount('<input id="q" h-key="/"><a id="other" href="#">x</a>')
+  press('/')
+  assert.equal(doc.activeElement, $('#q'))
+})
+
+test('h-key: repeats, handled events and [h-ignore] content are skipped', () => {
+  mount('<button id="a" h-key="a">A</button><div h-ignore><button id="b" h-key="b">B</button></div>')
+  const a = clicks($('#a')), b = clicks($('#b'))
+  press('a', { repeat: true })
+  const handled = (e) => e.preventDefault()
+  doc.body.addEventListener('keydown', handled, { once: true, capture: true })
+  press('a')
+  press('b')
+  assert.deepEqual([a.length, b.length], [0, 0])
+})
