@@ -16,6 +16,7 @@ Complete API reference and implementation details for HelmJS.
 - [Server-Sent Events](#server-sent-events)
 - [Text Insertion (h-insert)](#text-insertion-h-insert)
 - [Light-dismiss dropdowns (h-dismiss)](#light-dismiss-dropdowns-h-dismiss)
+- [Back-to-top, context menus and shortcuts](#back-to-top-context-menus-and-shortcuts)
 - [Events](#events)
 - [CSS Classes](#css-classes)
 - [Request Headers](#request-headers)
@@ -39,7 +40,7 @@ HelmJS is built for developers creating HATEOAS-compliant web applications who w
 
 3. **Strict HATEOAS compliance** - The client never invents URLs. All actions come from server-provided hypermedia controls. The server can drive every transition from the response via [response headers](#response-headers-server-driven-control), and plain hypermedia can be enhanced transparently with [`h-boost`](#progressive-enhancement-h-boost). See the [compliance summary](README.md#compliance-summary) in the README.
 
-4. **Minimal footprint** - Every byte must be justified. No runtime dependencies. Currently 6.5KB gzipped (see [Size](README.md#size) for what that buys).
+4. **Minimal footprint** - Every byte must be justified. No runtime dependencies. Currently 7KB gzipped (see [Size](README.md#size) for what that buys).
 
 5. **Intuitive defaults** - Zero config for common cases. Opinionated defaults enforce good hypermedia practices.
 
@@ -99,6 +100,7 @@ test/
   harness.mjs          # jsdom + mock fetch, IntersectionObserver and EventSource stubs
   helm.test.mjs        # Automated tests (node:test): degradation, headers, boost, history
   robustness.test.mjs  # Lifecycle, native-default, error, serialization and packaging tests
+  interaction.test.mjs # h-scroll-up, h-contextmenu and h-key
 ```
 
 Run `npm test` for the automated suite (builds the bundle from `src`, then runs `node --test`). `jsdom` and the build tools are **dev** dependencies only; the shipped library has zero runtime dependencies.
@@ -176,6 +178,9 @@ intent (pick a fragment), different layer: the server dictating it from the resp
 | `h-selection` | any | Send a field's caret as `H-Selection-Start`/`H-Selection-End` request headers. No value: the requesting element. Selector: that field. See [Caret position](#caret-position-h-selection). |
 | `h-combobox` | `<input>`/`<textarea>` | CSS selector for the suggestion popup; enables Arrow/Enter/Escape keyboard navigation of its `[role=option]` items. See [Text Insertion](#text-insertion-h-insert). |
 | `h-dismiss` | `<details>` | Opt a `<details>` dropdown into light-dismiss: an outside click or Escape closes it (removes `open`). No request. See [Light-dismiss dropdowns](#light-dismiss-dropdowns-h-dismiss). |
+| `h-scroll-up` | any | Set a class (the value, else `h-scroll-up`) while the page is scrolled away from the top and the last scroll went up. See [Back-to-top](#back-to-top-h-scroll-up). |
+| `h-contextmenu` | any | The `id` of a popover that right-click opens at the pointer, instead of the browser's menu. See [Context menus](#context-menus-h-contextmenu). |
+| `h-key` | any | Keyboard shortcuts that click the element (or focus it, for a form field), in `aria-keyshortcuts` syntax. See [Keyboard shortcuts](#keyboard-shortcuts-h-key). |
 
 ### History
 
@@ -706,6 +711,66 @@ Multiple open `h-dismiss` dropdowns all close on a single outside click (each
 fails its own `contains()` check).
 
 **Degradation:** JS-on enhancement only. With JS off the `<details>` still toggles via its `<summary>` exactly as before; you just don't get outside-click/Escape dismissal.
+
+---
+
+## Back-to-top, context menus and shortcuts
+
+Three small client-side behaviors that need no request, so a shared design can work without app-specific script. Each is opt-in, and each falls back to plain HTML with JS off.
+
+### Back-to-top (`h-scroll-up`)
+
+`h-scroll-up` sets a class on the element while the page is scrolled away from the top **and** the last scroll went up: the moment a "back to top" pill is worth showing. The class is the attribute's value, or `h-scroll-up` when it has none. It is removed when the user scrolls down or reaches the top.
+
+```html
+<a href="#top" class="to-top" h-scroll-up="show">Back to top</a>
+```
+
+```css
+.to-top { position: fixed; bottom: 1rem; right: 1rem; }
+/* Hide it only when scripts run, so with JS off the pill is simply always there. */
+@media (scripting: enabled) {
+  .to-top:not(.show) { display: none; }
+}
+```
+
+With JS off there is no scroll state, so the pill shows whenever it is rendered; the `scripting` media query keeps that fallback in pure CSS, with no app script. One passive scroll listener drives every `h-scroll-up` element, and classes change only when the state flips. Content swapped in later picks up the current state.
+
+### Context menus (`h-contextmenu`)
+
+`h-contextmenu` names a [popover](https://developer.mozilla.org/docs/Web/API/Popover_API) by `id`. Right-clicking the element (or anything inside it) opens that popover at the pointer instead of the browser's menu.
+
+```html
+<article h-contextmenu="note-42-menu">…</article>
+<div id="note-42-menu" popover>
+  <form action="/notes/42/pin" method="post" h-post><button>Pin</button></form>
+  <a href="/notes/42">Open</a>
+</div>
+```
+
+- **Shift+right-click** still opens the browser's own menu.
+- The popover is positioned at the pointer and kept inside the viewport. A context menu opened from the keyboard (the Menu key, Shift+F10) has no pointer position, so the popover opens under the element.
+- Closing is the Popover API's own light-dismiss: an outside click or Escape.
+- Inside `[h-ignore]`, right-click is left alone.
+
+**Degradation:** with JS off, or in a browser without the Popover API, right-click shows the browser's menu and the popover's content is still reachable however your markup exposes it (for example a `popovertarget` button).
+
+### Keyboard shortcuts (`h-key`)
+
+`h-key` binds keys to a link, button or field. Pressing one clicks the element, or focuses it if it is a form field. The value uses the [`aria-keyshortcuts`](https://www.w3.org/TR/wai-aria/#aria-keyshortcuts) syntax: space-separated alternatives, each a key with optional `Control+`, `Alt+`, `Meta+` and `Shift+` prefixes. Keys are `KeyboardEvent.key` names (`n`, `/`, `?`, `Escape`, `ArrowDown`), plus `Space`.
+
+```html
+<a href="/compose" h-key="n">New note</a>
+<input type="search" name="q" h-key="/ Control+k">
+<button popovertarget="help" h-key="?">Shortcuts</button>
+```
+
+- **Typing is safe.** While focus is in a field, a single-character shortcut without Control, Alt or Meta is ignored, so it never eats text. Named keys (`Escape`) and modified shortcuts (`Control+k`) still work.
+- `Control`, `Alt` and `Meta` must match exactly; `Shift` is required only when listed (a `?` already implies it).
+- The first visible match wins. Key repeats, events another handler already prevented, and elements inside `[h-ignore]` are skipped.
+- HelmJS copies the value into `aria-keyshortcuts` (unless you set one), so assistive technology announces the shortcut.
+
+**Degradation:** with JS off the shortcuts do nothing and the links and buttons work as usual.
 
 ---
 

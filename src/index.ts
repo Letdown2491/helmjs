@@ -884,11 +884,13 @@ const initEl = (el: Element): void => {
   if (has(el, 'h-prefetch')) initPrefetch(el)
   if (has(el, 'h-insert')) initInsert(el)
   if (has(el, 'h-combobox')) initCombobox(el)
+  if (has(el, 'h-scroll-up')) scrollUp(el)
+  if (has(el, 'h-key') && !has(el, 'aria-keyshortcuts')) el.setAttribute('aria-keyshortcuts', attr(el, 'h-key'))
 }
 
 // Everything helmjs wires. `[h-boost] a[href]` also matches links whose h-boost
 // ancestor sits outside the processed node, so swapped-in boosted content works.
-const SELECTOR = [...MUT_METHODS, 'get', 'sse', 'prefetch', 'insert', 'combobox'].map(a => `[h-${a}]`) +
+const SELECTOR = [...MUT_METHODS, 'get', 'sse', 'prefetch', 'insert', 'combobox', 'scroll-up', 'key'].map(a => `[h-${a}]`) +
   ',[h-boost] a[href],[h-boost] form[action]'
 
 const process = (node: Node): void => {
@@ -921,6 +923,63 @@ document.addEventListener('keydown', (e) => {
   // Prefer closing the dropdown holding focus; if focus is elsewhere, close all.
   const focused = open.filter(d => d.contains(e.target as Node))
   for (const d of (focused.length ? focused : open)) d.removeAttribute('open')
+})
+
+// h-scroll-up: a class (the attribute's value, else `h-scroll-up`) that is set
+// while the page is scrolled away from the top and the last scroll went up, the
+// moment a "back to top" pill is useful. One passive window listener; classes
+// change only when that state flips. Elements swapped in later pick up the
+// current state when they are wired (initEl).
+let lastY = scrollY, up = false
+const scrollUp = (el: Element) => el.classList.toggle(attr(el, 'h-scroll-up') || 'h-scroll-up', up)
+addEventListener('scroll', () => {
+  const y = scrollY, now = y > 0 && y < lastY
+  if (y === lastY) return
+  lastY = y
+  if (now !== up) { up = now; document.querySelectorAll('[h-scroll-up]').forEach(scrollUp) }
+}, { passive: true })
+
+// h-contextmenu="<popover id>": right-click opens that popover at the pointer
+// instead of the browser's menu (Shift+right-click still gets the native menu).
+// With JS off, or a browser without the Popover API, the native menu stays. A
+// keyboard-opened context menu (Menu key, Shift+F10) has no pointer position, so
+// the popover opens under the element. Popover light-dismiss closes it.
+document.addEventListener('contextmenu', (e) => {
+  const t = (e.target as Element).closest?.('[h-contextmenu]')
+  const menu = t && !e.shiftKey && !ignore(t) && document.getElementById(attr(t, 'h-contextmenu'))
+  if (!menu || !menu.showPopover) return
+  e.preventDefault()
+  const r = t.getBoundingClientRect(), s = menu.style
+  s.margin = '0'
+  s.inset = 'auto'
+  menu.showPopover()
+  s.left = Math.max(0, Math.min(e.clientX || r.left, innerWidth - menu.offsetWidth)) + 'px'
+  s.top = Math.max(0, Math.min(e.clientY || r.bottom, innerHeight - menu.offsetHeight)) + 'px'
+})
+
+// h-key="<shortcuts>": keyboard shortcuts for links and buttons, in the
+// aria-keyshortcuts syntax: space-separated alternatives, each a key with
+// optional `Control+`/`Alt+`/`Meta+`/`Shift+` prefixes (`n`, `/`, `Control+k`,
+// `Escape`, `Space`). The first visible match is clicked, or focused if it is a
+// form field. A single-character shortcut without Control/Alt/Meta is ignored
+// while typing in a field, so it never eats text. HelmJS mirrors the value into
+// aria-keyshortcuts (initEl) so assistive technology announces it.
+const EDITABLE = 'input,textarea,select,[contenteditable]'
+document.addEventListener('keydown', (e) => {
+  if (e.defaultPrevented || e.repeat || e.isComposing) return
+  const typing = (e.target as Element).closest?.(EDITABLE)
+  for (const el of document.querySelectorAll<HTMLElement>('[h-key]')) {
+    if (ignore(el) || el.checkVisibility?.() === false) continue
+    for (const combo of attr(el, 'h-key').split(/\s+/)) {
+      const mods = combo.split('+'), key = mods.pop()!, on = (m: string) => mods.includes(m)
+      if ((key === 'Space' ? ' ' : key).toLowerCase() !== e.key.toLowerCase() || on('Control') !== e.ctrlKey ||
+        on('Alt') !== e.altKey || on('Meta') !== e.metaKey || (on('Shift') && !e.shiftKey) ||
+        (typing && key.length === 1 && !e.ctrlKey && !e.altKey && !e.metaKey)) continue
+      e.preventDefault()
+      el.matches(EDITABLE) ? el.focus() : el.click()
+      return
+    }
+  }
 })
 
 // Seed the first history entry so going back to it reloads; keep any state an

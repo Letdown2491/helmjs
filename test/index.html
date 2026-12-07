@@ -21,6 +21,8 @@
     html[data-h-busy]::before { content: ""; position: fixed; inset: 0 0 auto; height: 3px; background: #0a7; }
     #star button.on { color: #c90; }
     #mention-list .h-active { background: #def; }
+    .to-top { position: fixed; bottom: 1rem; right: 1rem; padding: 0.5rem 1rem; background: #333; color: #fff; border-radius: 999px; text-decoration: none; }
+    @media (scripting: enabled) { .to-top:not(.show) { display: none; } }
     button, a.button {
       padding: 0.5rem 1rem;
       cursor: pointer;
@@ -589,6 +591,33 @@
     <div class="card" style="padding: 0.5rem; margin: 0.25rem 0; background: #f9f9f9;">Card A <button h-post="/api/card-delete">Delete</button></div>
     <div class="card" style="padding: 0.5rem; margin: 0.25rem 0; background: #f9f9f9;">Card B <button h-post="/api/card-delete">Delete</button></div>
     <div id="toast" style="color: #155724;"></div>
+  </section>
+
+  <!-- Test 34: h-scroll-up -->
+  <section>
+    <h2>34. Back-to-top pill (h-scroll-up)</h2>
+    <p>Scroll down the page, then a little up: the pill in the bottom-right corner appears while you scroll up away from the top.</p>
+    <a href="#" class="to-top" h-scroll-up="show">&uarr; Top</a>
+  </section>
+
+  <!-- Test 35: h-contextmenu -->
+  <section>
+    <h2>35. Context menu (h-contextmenu)</h2>
+    <p>Right-click the card (Shift+right-click for the browser's menu).</p>
+    <div h-contextmenu="card-menu" style="padding: 1rem; background: #f9f9f9; border-radius: 4px;">A note card</div>
+    <div id="card-menu" popover style="padding: 0.5rem; border: 1px solid #ccc;">
+      <button h-get="/api/hello" h-target="#menu-out" popovertarget="card-menu" popovertargetaction="hide">Say hello</button>
+    </div>
+    <div id="menu-out"></div>
+  </section>
+
+  <!-- Test 36: h-key -->
+  <section>
+    <h2>36. Keyboard shortcuts (h-key)</h2>
+    <p>Press <kbd>h</kbd> to load a greeting, or <kbd>/</kbd> (or <kbd>Ctrl</kbd>+<kbd>k</kbd>) to focus the field. Typing <kbd>h</kbd> inside the field just types it.</p>
+    <a href="/api/hello" h-get h-target="#key-out" h-key="h" class="button">Hello (h)</a>
+    <input h-key="/ Control+k" placeholder="Focus me with /">
+    <div id="key-out"></div>
   </section>
 
   <script src="../dist/helm.js"></script>
