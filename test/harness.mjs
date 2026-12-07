@@ -63,10 +63,34 @@ for (const k of [
   if (window[k]) globalThis[k] = window[k]
 }
 globalThis.window = window
+// Window-level functions the bundle calls bare, as browsers allow.
+for (const k of ['addEventListener', 'removeEventListener', 'scrollTo']) globalThis[k] = (...a) => window[k](...a)
+
+// jsdom has neither IntersectionObserver nor EventSource. These stubs record
+// every instance so tests can drive them: `io.enter(el)` reports an
+// intersection, `es.open()` / `es.send(type, data)` drive a stream.
+export const observers = []
+globalThis.IntersectionObserver = class {
+  constructor(cb, opts) { this.cb = cb; this.opts = opts; this.targets = new Set(); this.connected = true; observers.push(this) }
+  observe(el) { this.targets.add(el) }
+  disconnect() { this.connected = false; this.targets.clear() }
+  enter(el, isIntersecting = true) { if (this.targets.has(el)) this.cb([{ target: el, isIntersecting }]) }
+}
+export const sources = []
+globalThis.EventSource = class {
+  constructor(url) { this.url = url; this.closed = false; this.listeners = {}; sources.push(this) }
+  addEventListener(type, fn) { (this.listeners[type] ||= []).push(fn) }
+  close() { this.closed = true }
+  open() { this.onopen?.({}) }
+  send(type, data) { const e = { data }; type === 'message' ? this.onmessage?.(e) : (this.listeners[type] || []).forEach((f) => f(e)) }
+}
 
 // Import the built bundle for its side effects (auto-init + listeners).
-// `npm test` builds this via the pretest step; falls back to dist if absent.
-await import('./.build.mjs').catch(() => import('../dist/helm.js'))
+// `npm test` rebuilds ./.build.mjs from src first (the pretest step), so tests
+// always run current code; `npm run test:dist` sets HELM_BUNDLE to run the same
+// suite against the minified dist/helm.js.
+export const bundle = process.env.HELM_BUNDLE || './.build.mjs'
+await import(bundle)
 
 export { window, dom }
 
@@ -79,6 +103,8 @@ export function reset() {
   captured.pushed.length = 0
   captured.replaced.length = 0
   captured.fetches.length = 0
+  observers.length = 0
+  sources.length = 0
 }
 
 // Insert HTML into <body> and initialize HelmJS on it deterministically.

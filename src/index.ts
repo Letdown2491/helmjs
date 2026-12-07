@@ -1,7 +1,12 @@
-type SwapStrategy = 'inner' | 'outer' | 'before' | 'after' | 'prepend' | 'append' | 'none' | 'morph'
-type HttpMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
+// HelmJS: a small hypermedia library where the server drives every state
+// transition and everything degrades to plain HTML. The built bundle is an IIFE,
+// so it works as a classic <script> and as a module without leaking globals.
 
-interface HConfig {
+const SWAPS = ['inner', 'outer', 'before', 'after', 'prepend', 'append', 'none', 'morph'] as const
+export type SwapStrategy = typeof SWAPS[number]
+export type HttpMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
+
+export interface HConfig {
   trigger: Event
   action: string
   method: HttpMethod
@@ -9,27 +14,31 @@ interface HConfig {
   swap: SwapStrategy
   // Wrap this swap in a View Transition. Off by default (whole-viewport
   // cross-fades ghost on rapid/concurrent partial swaps); opt in per-swap with
-  // `h-swap="… transition"`/`h-transition`, or globally with <html
+  // `h-swap="... transition"`/`h-transition`, or globally with <html
   // h-view-transitions>. A before-request listener can also toggle it.
   transition: boolean
   body: FormData | null
   headers: Record<string, string>
+  // Aborted when a newer request on the same element supersedes this one
+  // (h-sync="abort"); listeners doing async work in h:before-swap can watch it.
+  signal?: AbortSignal
 }
 
 // Detail carried by the cancelable h:before-swap event. `swap` is the re-entry
 // seam: a listener that calls preventDefault() (taking over the swap) may do
-// async work and then call swap(html, response?) to feed replacement content
-// back through helmjs's normal swap pipeline. A given response supplies the
-// placement headers (H-Reselect/Retarget/Reswap/Push-Url/Trigger); omit it to
-// reuse the original response's headers. Resolves when the swap completes.
-interface BeforeSwapDetail {
+// async work and then call swap(html, response?, url?) to feed replacement
+// content back through helmjs's normal swap pipeline. A given response supplies
+// the placement headers (H-Reselect/Retarget/Reswap/Push-Url/Trigger); omit it
+// to reuse the original response's headers. Resolves when the swap completes,
+// and does nothing if a newer request on the element has started since.
+export interface BeforeSwapDetail {
   cfg: HConfig
   response: Response
   html: string
   swap: (html: string, response?: Response, url?: string) => Promise<void>
 }
 
-interface HState {
+export interface HState {
   h: true
   url: string
   target: string | null
@@ -38,51 +47,93 @@ interface HState {
   title: string
 }
 
-interface ElState { init?: true; abort?: AbortController; sse?: EventSource; insert?: true; combobox?: true; opt?: { el: Element; cls: string; had: boolean } }
+// Internal-only property names end in `_`: the build mangles exactly those, so
+// public shapes (HConfig, event details, HState) are never renamed.
+interface ElState { ctl_?: AbortController; seq_?: number; opt_?: { el_: Element; cls_: string; had_: boolean } }
+type Field = HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement
+type Fetched = { res_: Response; text_: string }
 
-interface PrefetchEntry { promise: Promise<{ response: Response; text: string }>; expires: number }
-const prefetchCache = new Map<string, PrefetchEntry>()
-// Hard cap on speculative prefetches held in memory. Hovering/scrolling past many
-// links without clicking would otherwise grow the cache without bound (each entry
-// pins a Response + its text); we sweep expired entries and evict oldest-first.
-const PREFETCH_MAX = 50
-
+const root = document.documentElement
 const elState = new WeakMap<Element, ElState>()
 const state = (el: Element): ElState => elState.get(el) || (elState.set(el, {}), elState.get(el)!)
 const $ = (s: string) => document.querySelector(s)
 const has = (el: Element, a: string) => el.hasAttribute(a)
+const attr = (el: Element, name: string, fallback = ''): string => el.getAttribute(name) ?? fallback
+const attached = (n: Node) => document.contains(n)
+const ignore = (el: Element): boolean => !!el.closest('[h-ignore]')
+const isSwap = (s: unknown): s is SwapStrategy => SWAPS.includes(s as SwapStrategy)
+const postOrGet = (m: string): HttpMethod => m.toUpperCase() === 'POST' ? 'POST' : 'GET'
 
-const toggleDisabled = (els: Element[], on: boolean) => {
-  for (const e of els) e.tagName === 'A'
-    ? (e.classList.toggle('h-disabled', on), on ? e.setAttribute('aria-disabled', 'true') : e.removeAttribute('aria-disabled'))
-    : on ? e.setAttribute('disabled', '') : e.removeAttribute('disabled')
+// One-time wiring marks per element and feature ('i' request, 's' SSE,
+// 'p' prefetch, 'n' insert, 'c' combobox), so re-processing never double-binds.
+const marks = new WeakMap<Element, Set<string>>()
+const marked = (el: Element, k: string) => !!marks.get(el)?.has(k)
+const claim = (el: Element, k: string): boolean => {
+  if (ignore(el) || marked(el, k)) return false
+  marks.get(el)?.add(k) ?? marks.set(el, new Set(k))
+  return true
 }
 
-const emit = (el: Element, type: string, detail: object = {}): boolean =>
-  el.dispatchEvent(new CustomEvent(`h:${type}`, { detail, bubbles: true, cancelable: true }))
+// Detach cleanup: anything bound to an element but living outside it (a
+// listener on another element, an interval, an observer, an EventSource) is
+// registered here and released once a DOM removal leaves the element detached.
+let live: [Element, () => void][] = []
+const onGone = (el: Element, fn: () => void) => void live.push([el, fn])
+const sweep = () => { live = live.filter(([e, f]) => attached(e) || (f(), false)) }
 
-// Fire a raw (un-prefixed) event, e.g. for server-driven H-Trigger.
-const fire = (el: Element, type: string, detail: unknown = {}): void =>
-  void el.dispatchEvent(new CustomEvent(type, { detail, bubbles: true }))
+// Reference counts for shared request affordances (disabled controls, the
+// indicator class, the global busy flag), so overlapping requests never clear
+// one another's state early. `apply` runs only on the 0<->1 edge.
+const bump = (m: WeakMap<Element, number>, els: Element[], d: number, apply: (e: Element, on: boolean) => void) => {
+  for (const e of els) {
+    const c = (m.get(e) || 0) + d
+    m.set(e, c)
+    if (c === +(d > 0)) apply(e, d > 0)
+  }
+}
+const offs = new WeakMap<Element, number>(), loads = new WeakMap<Element, number>(), busies = new WeakMap<Element, number>()
+const isOff = (e: Element) => e.tagName === 'A' ? e.getAttribute('aria-disabled') === 'true' : has(e, 'disabled')
+const setOff = (e: Element, on: boolean) => {
+  if (e.tagName !== 'A') return void e.toggleAttribute('disabled', on)
+  e.classList.toggle('h-disabled', on)
+  on ? e.setAttribute('aria-disabled', 'true') : e.removeAttribute('aria-disabled')
+}
+const setLoad = (e: Element, on: boolean) => void e.classList.toggle('h-loading', on)
+// data-h-busy: a "helm is doing something" flag on <html> for site-wide loaders
+// in pure CSS, with document-level h:busy / h:idle on its edges. Background
+// triggers (every/load/intersect) and prefetch are excluded by default.
+const setBusy = (e: Element, on: boolean) => {
+  e.toggleAttribute('data-h-busy', on)
+  fire(e, on ? 'h:busy' : 'h:idle')
+}
 
-// data-h-busy: a reference-counted "helm is doing something" flag on <html>,
-// for site-wide loaders (progress bar, busy cursor, dimmed shell) in pure CSS
-// with no per-element plumbing. Counts overlapping requests so concurrent swaps
-// don't clear it early, toggling the attribute only on the 0<->1 edge and firing
-// document-level h:busy / h:idle there for JS reactors. Background triggers
-// (every/load/intersect) and prefetch are excluded (see the call sites) so
-// polling and lazy-loading don't flash the global loader.
-const BUSY_ATTR = 'data-h-busy'
-let busyCount = 0
-const setBusy = (delta: number): void => {
-  const was = busyCount > 0
-  busyCount = Math.max(0, busyCount + delta)
-  const now = busyCount > 0
-  if (was === now) return
-  const root = document.documentElement
-  if (now) root.setAttribute(BUSY_ATTR, '')
-  else root.removeAttribute(BUSY_ATTR)
-  fire(root, now ? 'h:busy' : 'h:idle')
+// Dispatch a bubbling, cancelable event. `fire` takes the full name (server-driven
+// H-Trigger events, h:busy/h:idle); `emit` prefixes helmjs's own `h:`.
+const fire = (el: Element, type: string, detail: unknown = {}): boolean =>
+  el.dispatchEvent(new CustomEvent(type, { detail, bubbles: true, cancelable: true }))
+const emit = (el: Element, type: string, detail: object = {}): boolean => fire(el, 'h:' + type, detail)
+
+// Emit on the element and, when it has left the document (so the event can't
+// bubble there), on <html> as well, so app-level listeners still see it.
+const emitUp = (el: Element, type: string, detail: object) => {
+  emit(el, type, detail)
+  if (!attached(el)) emit(root, type, detail)
+}
+
+// h-optimistic revert: an h:error rolls back the pending optimistic class of the
+// request-owning element it belongs to (the target itself or its nearest
+// enhanced ancestor).
+const revert = (n: Element | null) => {
+  for (; n; n = n.parentElement) if (marked(n, 'i')) {
+    const s = elState.get(n)
+    if (s?.opt_) { s.opt_.el_.classList.toggle(s.opt_.cls_, s.opt_.had_); s.opt_ = undefined }
+    return
+  }
+}
+
+const fail = (el: Element, detail: object) => {
+  if (!attached(el)) revert(el)
+  emitUp(el, 'error', detail)
 }
 
 // Resolve the scroll animation for an h-scroll behavior modifier. An explicit
@@ -95,20 +146,15 @@ const scrollBehavior = (token: string | undefined): ScrollBehavior =>
   : 'smooth'
 
 const doScroll = (el: Element, scroll: string, behavior: ScrollBehavior): void => {
-  if (scroll === 'top') window.scrollTo({ top: 0, behavior })
-  else if (scroll === 'bottom') window.scrollTo({ top: document.body.scrollHeight, behavior })
+  if (scroll === 'top') scrollTo({ top: 0, behavior })
+  else if (scroll === 'bottom') scrollTo({ top: document.body.scrollHeight, behavior })
   else (scroll === 'target' ? el : $(scroll))?.scrollIntoView({ behavior, block: 'start' })
 }
-
-const attr = (el: Element, name: string, fallback = ''): string =>
-  el.getAttribute(name) ?? fallback
 
 const selectFragment = (html: string, selector: string): string => {
   const el = new DOMParser().parseFromString(html, 'text/html').querySelector(selector)
   return el ? el.innerHTML : html
 }
-
-const ignore = (el: Element): boolean => !!el.closest('[h-ignore]')
 
 // A target value is trigger-relative when it uses an htmx-style keyword resolved
 // against the element that initiated the request rather than the document:
@@ -118,22 +164,16 @@ const ignore = (el: Element): boolean => !!el.closest('[h-ignore]')
 const isRelTarget = (s: string): boolean => s === 'this' || /^(closest|find)\s/.test(s)
 
 // Resolve a target selector against a trigger element. Relative keywords (above)
-// resolve locally; any other value is a document-wide querySelector (the default
-// H-Retarget behavior). Returns null when a relative keyword can't resolve,
-// including when the trigger was detached mid-request (document.contains guard),
-// so the caller skips the swap rather than targeting a stale/detached node.
-const resolveTarget = (raw: string, trigger: Element): Element | null => {
-  const s = raw.trim()
+// resolve locally; any other value is a document-wide querySelector. Returns null
+// when a relative keyword can't resolve, including when the trigger was detached
+// mid-request, so the caller skips the swap rather than targeting a stale node.
+const resolveTarget = (s: string, trigger: Element): Element | null => {
   if (!isRelTarget(s)) return $(s)
-  if (!document.contains(trigger)) return null
+  if (!attached(trigger)) return null
   if (s === 'this') return trigger
   const rest = s.slice(s.indexOf(' ') + 1).trim()
-  if (!rest) return null
-  return s[0] === 'c' ? trigger.closest(rest) : trigger.querySelector(rest)
+  return !rest ? null : s[0] === 'c' ? trigger.closest(rest) : trigger.querySelector(rest)
 }
-
-// Valid swap strategies, used to validate server-supplied H-Reswap values.
-const SWAP_RE = /^(inner|outer|before|after|prepend|append|none|morph)$/
 
 // True when a (possibly relative) URL resolves to the current origin.
 const sameOrigin = (u: string): boolean => {
@@ -146,6 +186,9 @@ const boosted = (el: Element): boolean => {
   return !!b && b.getAttribute('h-boost') !== 'false'
 }
 
+// The default target for a request: its h-target, else <body> when boosted.
+const targetOf = (el: Element, own: string | null): string => own || (boosted(el) ? 'body' : '')
+
 // Fire one or many server-driven events from an H-Trigger header value.
 // Accepts a JSON object {"name": detail, ...} or a comma-separated list of names.
 const fireTriggers = (el: Element, spec: string): void => {
@@ -155,11 +198,11 @@ const fireTriggers = (el: Element, spec: string): void => {
   else for (const n of spec.split(',')) { const t = n.trim(); if (t) fire(el, t) }
 }
 
-// Base headers on every helmjs-initiated request (boosted nav, h-get/h-post,
-// triggers, prefetch, history restore). H-Current-URL carries the document's
-// location (pathname + search) so a shared, unmodified control can be given
-// page-dependent behavior server-side without threading a per-context flag onto
-// it. (htmx parity: HX-Current-URL.)
+// Base headers on same-origin helmjs requests. H-Current-URL carries the
+// document's location (pathname + search) so a shared control can get
+// page-dependent behavior server-side (htmx parity: HX-Current-URL). These are
+// never sent cross-origin, where they would leak the page URL and force a
+// CORS preflight.
 const hdrs = (tgt?: string | null): Record<string, string> => {
   const h: Record<string, string> = { 'H-Request': 'true', 'H-Current-URL': location.pathname + location.search }
   if (tgt) h['H-Target'] = tgt
@@ -168,40 +211,52 @@ const hdrs = (tgt?: string | null): Record<string, string> => {
 
 // Merge an h-headers attribute's JSON over a base header set (author override).
 // Malformed JSON is ignored so a typo can't wipe the base headers.
-const mergeHeaders = (base: Record<string, string>, json: string): Record<string, string> => {
+const mergeHeaders = (base: Record<string, string>, json: string | null): Record<string, string> => {
   if (json) try { return { ...base, ...JSON.parse(json) } } catch {}
   return base
 }
 
-const extractTitle = (html: string): string => {
-  const m = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)
-  if (m) document.title = m[1].trim()
-  return html.replace(/<title[^>]*>[\s\S]*?<\/title>/gi, '')
+// Split a response's page <title> from its markup. <title> inside inline <svg>
+// is an icon's accessible name, not the page's, so it is left alone.
+const splitTitle = (html: string): [string, string] => {
+  let title = ''
+  html = html.replace(/<svg[\s\S]*?<\/svg>|<title(?=[\s>])[^>]*>([\s\S]*?)<\/title>/gi,
+    (m, t?: string) => t == null ? m : (title ||= t.trim(), ''))
+  return [html, title]
 }
 
-// Fetch a document/fragment with the standard helm headers and strip its <title>
-// (applying it to document.title). Shared by client-side navigation + history.
-const fetchHtml = async (url: string, tgt?: string | null): Promise<string> =>
-  extractTitle(await (await fetch(url, { headers: hdrs(tgt) })).text())
+// Fetch a document/fragment with the standard helm headers. Rejects on a non-2xx
+// status so callers fall back to a real navigation or reload.
+const fetchHtml = async (url: string, tgt: string): Promise<[string, string]> => {
+  const r = await fetch(url, { headers: hdrs(tgt) })
+  if (!r.ok) throw Error(`${r.status}`)
+  return splitTitle(await r.text())
+}
 
-const parseTrigger = (str: string): { event: string; mods: Map<string, string> } => {
-  const parts = str.trim().split(/\s+/), mods = new Map<string, string>()
-  for (let i = 1; i < parts.length; i++) { const [k, v] = parts[i].split(':'); mods.set(k, v ?? 'true') }
-  return { event: parts[0], mods }
+const hstate = (url: string, target: string | null, swap: SwapStrategy, select: string | null): HState =>
+  ({ h: true, url, target, swap, select, title: document.title })
+
+// "event mod mod:value", where a value may itself contain ':'.
+const parseTrigger = (str: string): [string, Map<string, string>] => {
+  const [event, ...parts] = str.trim().split(/\s+/), mods = new Map<string, string>()
+  for (const p of parts) { const [k, ...v] = p.split(':'); mods.set(k, v.length ? v.join(':') : 'true') }
+  return [event, mods]
 }
 
 const debounce = (fn: (e: Event) => void, ms: number) => {
-  let t: any; return (e: Event) => { clearTimeout(t); t = setTimeout(() => fn(e), ms) }
+  let t: ReturnType<typeof setTimeout>
+  return (e: Event) => { clearTimeout(t); t = setTimeout(() => fn(e), ms) }
 }
 
 const throttle = (fn: (e: Event) => void, ms: number) => {
-  let last = 0; return (e: Event) => { const now = Date.now(); if (now - last >= ms) { last = now; fn(e) } }
+  let last = 0
+  return (e: Event) => { const now = Date.now(); if (now - last >= ms) { last = now; fn(e) } }
 }
 
+// Durations: "500" or "500ms" (milliseconds), "2s", "1m".
 const parseTTL = (s?: string): number => {
-  if (!s) return 0
-  const m = s.match(/^(\d+)(ms|s|m)?$/)
-  return m ? (m[2] === 'ms' ? +m[1] : m[2] === 'm' ? +m[1] * 60000 : +m[1] * 1000) : 0
+  const m = s?.match(/^(\d+)(ms|s|m)?$/)
+  return m ? +m[1] * (m[2] === 's' ? 1e3 : m[2] === 'm' ? 6e4 : 1) : 0
 }
 
 const processOOB = (html: string): string => {
@@ -231,58 +286,49 @@ const doSwap = (target: Element, html: string, s: SwapStrategy): void => {
   else if (s !== 'none') target.innerHTML = html // inner (default) + unknown values
 }
 
+// Morph: patch the target in place so focus, input values and scroll survive.
+// Afterwards the target is re-processed, so elements that gained h-* attributes
+// get wired (the observer only sees added nodes, not attribute changes).
 const morph = (target: Element, html: string): void => {
   const t = document.createElement('template')
   t.innerHTML = html.trim()
   morphChildren(target, t.content)
+  process(target)
 }
 
-const morphChildren = (parent: Element | DocumentFragment, newParent: Element | DocumentFragment): void => {
-  const oldNodes = [...parent.childNodes], nextNodes = [...newParent.childNodes]
-  const oldEls = oldNodes.filter((n): n is Element => n.nodeType === 1)
-  const nextEls = nextNodes.filter((n): n is Element => n.nodeType === 1)
-
-  const hasText = (nodes: Node[]) => nodes.some(n => n.nodeType === 3 && n.textContent?.trim())
-  if (hasText(oldNodes) || hasText(nextNodes)) {
-    if (parent instanceof Element) parent.innerHTML = newParent instanceof Element ? newParent.innerHTML : (newParent as DocumentFragment).children[0]?.outerHTML || ''
-    return
-  }
+const morphChildren = (parent: Element, next: ParentNode): void => {
+  const oldEls = [...parent.children], nextEls = [...next.children]
+  // Mixed text content can't be matched element-by-element: take the new nodes.
+  if ([...parent.childNodes, ...next.childNodes].some(n => n.nodeType === 3 && n.textContent!.trim()))
+    return parent.replaceChildren(...next.childNodes)
 
   const byId = new Map<string, Element>()
   for (const c of oldEls) if (c.id) byId.set(c.id, c)
   const used = new Set<Element>()
-  let i = 0
-  for (const n of nextEls) {
-    let m: Element | undefined
-    if (n.id && byId.has(n.id)) m = byId.get(n.id)
-    else if (i < oldEls.length && oldEls[i].tagName === n.tagName && !oldEls[i].id && !used.has(oldEls[i])) m = oldEls[i]
+  nextEls.forEach((n, i) => {
+    const o = oldEls[i]
+    const m = n.id ? byId.get(n.id) : o && o.tagName === n.tagName && !o.id && !used.has(o) ? o : undefined
     const ref = parent.children[i] || null
     if (m) { used.add(m); if (ref !== m) parent.insertBefore(m, ref); morphNodes(m, n) }
-    else parent.insertBefore(n.cloneNode(true), ref)
-    i++
-  }
+    else parent.insertBefore(n, ref)
+  })
   for (const c of oldEls) if (!used.has(c)) c.remove()
 }
 
 const morphNodes = (old: Element, next: Element): void => {
-  if (old.tagName !== next.tagName) { old.replaceWith(next.cloneNode(true)); return }
+  if (old.tagName !== next.tagName) return old.replaceWith(next)
 
   const isIn = old instanceof HTMLInputElement, isTa = old instanceof HTMLTextAreaElement
-  for (const { name } of old.attributes) if (!next.hasAttribute(name)) old.removeAttribute(name)
+  for (const { name } of [...old.attributes]) if (!has(next, name)) old.removeAttribute(name)
   for (const { name, value } of next.attributes) {
     if ((isIn || isTa) && name === 'value') continue
     if (old.getAttribute(name) !== value) old.setAttribute(name, value)
   }
 
-  if (isIn && next instanceof HTMLInputElement) {
-    const v = next.getAttribute('value')
-    if (v && old.value !== v) old.value = v
-    if (old.checked !== next.checked) old.checked = next.checked
-    return
-  }
-  if (isTa && next instanceof HTMLTextAreaElement) {
-    const v = next.textContent
-    if (v && old.value !== v) old.value = v
+  if (isIn || isTa) {
+    const o = old as HTMLInputElement, v = isIn ? next.getAttribute('value') : next.textContent
+    if (v && o.value !== v) o.value = v
+    if (isIn) o.checked = (next as HTMLInputElement).checked
     return
   }
   if (!next.children.length && !old.children.length) {
@@ -292,187 +338,48 @@ const morphNodes = (old: Element, next: Element): void => {
   morphChildren(old, next)
 }
 
-// Apply a fetched response: honor its placement headers (reselect/retarget/
-// reswap/trigger), then place 4xx/5xx errors or run the swap pipeline (OOB,
-// view-transition-wrapped swap, h:swapped, scroll/focus, push/replace URL).
-// `gate` true is the normal path: it emits the cancelable h:before-swap. A
-// canceled listener can re-enter via detail.swap, which calls this again with
-// gate false so the default swap never double-fires.
-const applyResponse = async (
-  el: Element, cfg: HConfig, res: Response, html: string,
-  autoPush: boolean, tgtSel: string, selDefault: string, url: string, gate: boolean,
-): Promise<void> => {
-  const H = (n: string) => res.headers.get(n)
-  // H-Trigger fires on receive (pre-swap, htmx parity); H-Trigger-After-Swap
-  // fires once the swap is applied so handlers can see the new DOM.
-  const trig = H('H-Trigger')
-  if (trig) fireTriggers(el, trig)
-  const trigAfter = H('H-Trigger-After-Swap')
-
-  // The response may override the client's pre-declared placement/selection,
-  // so the requesting element needn't carry out-of-band layout knowledge.
-  const reSelect = H('H-Reselect')
-  const selSel = reSelect ?? selDefault
-  if (selSel) html = selectFragment(html, selSel)
-  const reTarget = H('H-Retarget')
-  // H-Retarget: relative keywords (this/closest/find) resolve against the
-  // trigger `el` (remembered for the request's duration via this closure); any
-  // other value is a document-wide querySelector. A relative retarget that can't
-  // resolve, e.g. because the trigger's row was already removed, skips the swap
-  // gracefully rather than mis-targeting; a plain selector miss keeps today's
-  // behavior (target unchanged). Composes with H-Reswap and an empty body:
-  // `H-Retarget: closest .note` + `H-Reswap: outer` + empty = remove that card.
-  let skipSwap = false
-  if (reTarget) {
-    const t = resolveTarget(reTarget, el)
-    if (t) cfg.target = t
-    else if (isRelTarget(reTarget.trim())) skipSwap = true
-  }
-  const reSwap = H('H-Reswap')
-  const validReSwap: SwapStrategy | null = reSwap && SWAP_RE.test(reSwap) ? reSwap as SwapStrategy : null
-  if (validReSwap) cfg.swap = validReSwap
-  // A trigger-relative retarget isn't a valid document selector, so never store
-  // it as the history target (popstate would feed it to querySelector and throw);
-  // fall back to the client's own target selector, restoring via full reload if
-  // neither is a plain selector.
-  const histTarget = (reTarget && !isRelTarget(reTarget.trim()) ? reTarget : null) || tgtSel || null
-
-  if (skipSwap) return
-
-  if (res.status >= 400) {
-    // Error placement: server-driven via H-Retarget, else a conventional
-    // [h-error] region if the page provides one; always fire h:error.
-    const errTgt = reTarget ? cfg.target : $('[h-error]')
-    if (errTgt) doSwap(errTgt, html, validReSwap || 'inner')
-    emit(el, 'error', { cfg, response: res, html })
-    return
-  }
-  // The seam: bind a closure over (el, cfg) and re-enter with gate false so a
-  // listener can defer the swap. Omitting the response reuses the original's;
-  // an optional url overrides the auto push/replace URL default. `taken` makes
-  // it self-correcting: invoking swap suppresses the default swap even if the
-  // listener forgot preventDefault(), so the two can't both run (no double-swap).
-  let taken = false
-  const detail: BeforeSwapDetail = {
-    cfg, response: res, html,
-    swap: (h, r = res, u = url) => (taken = true, applyResponse(el, cfg, r, h, autoPush, tgtSel, selDefault, u, false)),
-  }
-  if (gate && (!emit(el, 'before-swap', detail) || taken)) return
-
-  html = processOOB(html)
-  // h-scroll value is "<target> [behavior]", e.g. "top instant" or "#anchor smooth".
-  const scrollTok = attr(el, 'h-scroll').split(/\s+/).filter(Boolean)
-  const scrollTarget = scrollTok[0] || ''
-  const scrollBeh = scrollBehavior(scrollTok[1])
-  const scrollEl = scrollTarget === 'target' ? cfg.target : null
-  const doIt = () => doSwap(cfg.target, html, cfg.swap)
-  // View Transitions are opt-in: instant by default (whole-viewport cross-fades
-  // ghost on rapid/concurrent partial swaps), enabled per-swap via cfg.transition
-  // or globally with <html h-view-transitions>.
-  const useVT = typeof document.startViewTransition === 'function' &&
-    (cfg.transition || document.documentElement.hasAttribute('h-view-transitions'))
-  if (useVT) {
-    const vt = document.startViewTransition(doIt)
-    // A near-simultaneous swap skips this transition (only one runs at a time);
-    // its `ready`/`finished` reject with a benign "Skipped ViewTransition", but
-    // the update callback still ran, so the DOM is already swapped. Swallow those
-    // and await `updateCallbackDone` instead, so a genuine error thrown by the
-    // swap callback still propagates (and surfaces as h:error).
-    vt.ready?.catch(() => {})
-    vt.finished?.catch(() => {})
-    await vt.updateCallbackDone
-  } else doIt()
-
-  // Reconcile any pending h-optimistic state: the authoritative fragment is now
-  // swapped in (if the optimistic element WAS the target, it's been replaced
-  // outright), so drop the bookkeeping. We only get here on a real swap; a
-  // swap-less finish (the deferred sign flow) leaves it pending until its
-  // continuation re-enters here and reconciles, or h:error reverts.
-  const elOpt = elState.get(el)
-  if (elOpt?.opt) elOpt.opt = undefined
-
-  emit(el, 'swapped', { cfg, response: res, html })
-  if (!document.contains(el)) emit(document.documentElement, 'swapped', { cfg, response: res, html })
-  if (trigAfter) fireTriggers(el, trigAfter)
-
-  if (scrollTarget) {
-    if (scrollTarget === 'target' && cfg.swap === 'outer') {
-      const newEl = scrollEl?.id ? document.getElementById(scrollEl.id) : null
-      if (newEl) newEl.scrollIntoView({ behavior: scrollBeh, block: 'start' })
-    } else doScroll(cfg.target, scrollTarget, scrollBeh)
-  }
-
-  // h-reset: clear the originating form after a successful swap (opt-in). Resets the
-  // form that triggered the request, not the swap target, so a compose form that
-  // appends elsewhere still clears. Runs only on a real swap (not on h:error).
-  if (has(el, 'h-reset')) {
-    const form = el instanceof HTMLFormElement ? el : el.closest('form')
-    form?.reset()
-  }
-
-  const focusSel = attr(el, 'h-focus')
-  if (focusSel) ($(focusSel) as HTMLElement | null)?.focus?.()
-
-  // URL changes: server headers (H-Push-Url / H-Replace-Url) win over
-  // attributes; a genuine boosted GET navigation pushes by default (see autoPush).
-  // A header value of "false" suppresses; any other value is the URL to write.
-  const pushAttr = el.getAttribute('h-push-url'), replAttr = el.getAttribute('h-replace-url')
-  const pushHdr = H('H-Push-Url'), replHdr = H('H-Replace-Url')
-  let pushUrl: string | null = pushHdr ? (pushHdr === 'false' ? null : pushHdr)
-    : (pushAttr === 'false' ? null : (pushAttr !== null || autoPush) ? url : null)
-  let replUrl: string | null = replHdr ? (replHdr === 'false' ? null : replHdr)
-    : (replAttr === 'false' ? null : replAttr !== null ? url : null)
-  if (pushUrl || replUrl) {
-    const navUrl = (pushUrl || replUrl)!
-    const hist: HState = { h: true, url: navUrl, target: histTarget, swap: cfg.swap, select: selSel || null, title: document.title }
-    if (pushUrl) history.pushState(hist, '', navUrl)
-    else history.replaceState(hist, '', navUrl)
-  }
-}
-
-// Client-side navigation to a server-provided URL (H-Location / boosted history
-// restore): fetch HTML, swap the <body>, and record a re-derivable history entry.
+// Client-side navigation to a server-provided URL (H-Location): fetch HTML, swap
+// the <body>, and record a re-derivable history entry. Any failure (network,
+// non-2xx) falls back to a real navigation.
 const navigate = async (url: string): Promise<void> => {
   try {
-    const html = await fetchHtml(url, 'body')
+    const [html, title] = await fetchHtml(url, 'body')
     doSwap(document.body, selectFragment(html, 'body'), 'inner')
-    history.pushState({ h: true, url, target: 'body', swap: 'inner', select: 'body', title: document.title } as HState, '', url)
+    if (title) document.title = title
+    history.pushState(hstate(url, 'body', 'inner', 'body'), '', url)
   } catch { location.href = url }
 }
 
 // The mutating HTTP verbs, lowercased to match their `h-{method}` attribute names.
 const MUT_METHODS = ['post', 'put', 'patch', 'delete'] as const
+const upper = (m: string) => m.toUpperCase() as HttpMethod
 
 const findMethod = (el: Element): { method: HttpMethod; action: string } | null => {
-  const tag = el.tagName
+  const tag = el.tagName, isA = tag === 'A', isForm = tag === 'FORM'
   const boost = boosted(el)
-  if (has(el, 'h-get') || (boost && tag === 'A')) {
+  // Boosted links and forms stay native when the browser should handle them:
+  // a new tab or window, a download, an in-page anchor, or another origin.
+  const native = (u: string) => has(el, 'target') || has(el, 'download') || u[0] === '#' || !sameOrigin(u)
+  if (has(el, 'h-get') || (boost && isA)) {
     // URL source: href (links) / action (forms), both of which degrade with JS off,
     // or h-get's own value on any other element (JS-only; e.g. polling live regions).
-    const url = el.getAttribute(tag === 'A' ? 'href' : tag === 'FORM' ? 'action' : 'h-get')
-    if (!url) return null
-    // Don't boost links the browser should handle natively (new tab, download,
-    // in-page anchors, cross-origin); they must stay plain navigations.
-    if (boost && tag === 'A' && !has(el, 'h-get') &&
-      (el.hasAttribute('target') || el.hasAttribute('download') ||
-        url.startsWith('#') || new URL(url, location.href).origin !== location.origin))
-      return null
+    const url = el.getAttribute(isA ? 'href' : isForm ? 'action' : 'h-get')
+    if (!url || (boost && isA && !has(el, 'h-get') && native(url))) return null
     return { method: 'GET', action: url }
   }
-  if (tag === 'FORM') {
+  if (isForm) {
     const action = el.getAttribute('action')
     if (!action) return null
-    for (const m of MUT_METHODS)
-      if (has(el, `h-${m}`)) return { method: m.toUpperCase() as HttpMethod, action }
+    for (const m of MUT_METHODS) if (has(el, `h-${m}`)) return { method: upper(m), action }
     // Boosted form: derive the method from the native form (GET or POST only).
-    if (boost) return { method: (el.getAttribute('method') || 'get').toUpperCase() === 'POST' ? 'POST' : 'GET', action }
+    if (boost && !native(action)) return { method: postOrGet(attr(el, 'method')), action }
+    return null
   }
-  // Mutating methods on a NON-form element (bare <button>/<div>/…): action = the
-  // h-{method} value, mirroring h-get on any element. Forms keep their action-based
-  // path above. The body stays null (baseHandler), so these carry data in the URL.
+  // Mutating methods on a non-form element (bare <button>/<div>/...): the URL is
+  // the h-{method} value, mirroring h-get on any element. Data rides the URL.
   for (const m of MUT_METHODS) {
     const url = el.getAttribute(`h-${m}`)
-    if (url) return { method: m.toUpperCase() as HttpMethod, action: url }
+    if (url) return { method: upper(m), action: url }
   }
   return null
 }
@@ -480,12 +387,32 @@ const findMethod = (el: Element): { method: HttpMethod; action: string } | null 
 // Triggers that fire without a user gesture (polling, lazy hydration, scroll
 // sentinels). Their synthetic events carry these type names, which the busy
 // counter uses to keep background work out of the global data-h-busy flag.
-const BACKGROUND_TRIGGERS = new Set(['every', 'load', 'intersect'])
+const BACKGROUND_TRIGGERS = ['every', 'load', 'intersect']
+const FIELDS = 'input,select,textarea'
+
+// Serialize one control the way a native form submission would: skip unnamed,
+// disabled and button controls and unchecked boxes; send every selected option
+// and every chosen file.
+const addField = (fd: FormData, f: Field): void => {
+  const { name, type } = f
+  if (!name || f.matches(':disabled') || /^(submit|button|reset|image)$/.test(type) ||
+    (/^(checkbox|radio)$/.test(type) && !(f as HTMLInputElement).checked)) return
+  if (f instanceof HTMLSelectElement) for (const o of f.selectedOptions) fd.append(name, o.value)
+  else if (type === 'file') for (const file of (f as HTMLInputElement).files!) fd.append(name, file)
+  else fd.append(name, f.value)
+}
+
+interface PrefetchEntry { got_: Promise<Fetched>; exp_: number }
+// Keyed by URL and H-Target, so a response fetched for one target is never
+// reused for another. Capped: hovering past many links without clicking would
+// otherwise grow it without bound; expired entries are swept, oldest evicted.
+const prefetchCache = new Map<string, PrefetchEntry>()
+const PREFETCH_MAX = 50
 
 const init = (el: Element): void => {
-  if (state(el).init || ignore(el)) return
-  const methodInfo = findMethod(el)
-  if (!methodInfo || !emit(el, 'init', {})) return
+  if (ignore(el) || marked(el, 'i') || !findMethod(el)) return
+  claim(el, 'i')
+  if (!emit(el, 'init')) return
 
   const defaultTrigger = el.tagName === 'FORM' ? 'submit' : 'click'
   const triggers = attr(el, 'h-trigger', defaultTrigger).split(',').map(t => t.trim()).filter(Boolean)
@@ -495,282 +422,357 @@ const init = (el: Element): void => {
   const sync = attr(el, 'h-sync') || (triggers.some(t => t.split(/\s+/)[0] === 'every') ? 'abort' : '')
 
   const baseHandler = async (evt: Event): Promise<void> => {
-    // Claim the event up front (cancelable ones only) the moment helmjs decides
-    // to handle it: every early return below — a declined h-confirm, a dropped
-    // concurrent request (h-sync="drop"), a setup bail — must NOT fall through to
-    // the browser's native submit/navigation, or a cancelled destructive action
-    // (delete form) would still POST. Degradation is the JS-off path (this
-    // listener never binds), not a mid-handler bail-out.
-    if (evt.cancelable) evt.preventDefault()
-    const confirmMsg = attr(el, 'h-confirm')
+    // A debounced trigger can fire after its element left the page, and a morph
+    // can strip the element's method: both mean there's nothing left to do.
+    const mi = attached(el) && findMethod(el)
+    if (!mi) return
+    const form = el instanceof HTMLFormElement ? el : null
+    // A submit button overrides the form's request config: any h-* attribute it
+    // carries (and native formaction/formmethod) wins over the form's. Reads via
+    // src() pick the submitter, then the element. A submitter inside [h-ignore]
+    // is user content and never overrides anything.
+    const sub = form && evt instanceof SubmitEvent && evt.submitter instanceof HTMLElement && !ignore(evt.submitter)
+      ? evt.submitter : null
+    const src = (name: string): string | null => (sub && has(sub, name) ? sub : el).getAttribute(name)
+
+    const confirmMsg = src('h-confirm')
     if (confirmMsg && !confirm(confirmMsg)) return
 
     const st = state(el)
-    if (sync === 'abort' && st.abort) st.abort.abort()
-    else if (sync === 'drop' && st.abort) return
-    const controller = sync ? new AbortController() : undefined
-    if (controller) st.abort = controller
-
-    const form = el instanceof HTMLFormElement ? el : null
-    // A submit button overrides the form's request config (native formaction/
-    // formmethod and h-* attributes), falling back to the form when it doesn't
-    // carry the attribute. Reads via src() pick the submitter then the form.
-    const submitter = form && evt instanceof SubmitEvent && evt.submitter instanceof HTMLElement
-      ? evt.submitter : null
-    const src = (name: string, fallback = ''): string =>
-      (submitter?.hasAttribute(name) ? submitter.getAttribute(name) : el.getAttribute(name)) ?? fallback
-    let body = form ? new FormData(form) : null
-    if (submitter?.hasAttribute('name'))
-      body!.append(submitter.getAttribute('name')!, (submitter as HTMLButtonElement).value)
-    const incSel = attr(el, 'h-include')
-    if (incSel) {
-      if (!body) body = new FormData()
-      for (const inc of document.querySelectorAll(incSel))
-        if ((inc instanceof HTMLInputElement || inc instanceof HTMLTextAreaElement || inc instanceof HTMLSelectElement) && inc.name)
-          body.append(inc.name, inc.value)
-    }
-
-    // Boosted controls upgrade plain links/forms to whole-page partial navigation:
-    // default to replacing <body>'s contents, matching a full page load JS-off.
-    const boost = boosted(el)
-    const tgtSel = src('h-target') || (boost ? 'body' : '')
-    const target = tgtSel ? $(tgtSel) ?? el : el
-    // h-swap is "<strategy> [transition]"; the optional `transition` modifier (or
-    // a standalone h-transition attribute) opts this swap into a View Transition.
-    const swapParts = src('h-swap', 'inner').split(/\s+/)
-    const swap = (swapParts[0] || 'inner') as SwapStrategy
-    const transition = swapParts.includes('transition') || el.hasAttribute('h-transition')
-    const selDefault = src('h-select') || (boost ? 'body' : '')
-    let headers = mergeHeaders(hdrs(tgtSel), src('h-headers'))
-
-    // h-selection: send a field's caret as H-Selection-Start/End so the server can
-    // detect the active token exactly (value.slice(0, start)) instead of assuming
-    // it's at the end of the value, which is wrong when editing mid-text. Absent =>
-    // off; "" => the requesting element itself; a selector => that field.
-    const selnAttr = el.getAttribute('h-selection')
-    if (selnAttr !== null) {
-      const field = selnAttr ? $(selnAttr) : el
-      if ((field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement) && field.selectionStart != null) {
-        headers['H-Selection-Start'] = String(field.selectionStart)
-        headers['H-Selection-End'] = String(field.selectionEnd ?? field.selectionStart)
-      }
-    }
-
-    // Resolve the request line, letting the submitter override the form: native
-    // formaction/formmethod first (standard HTML), then h-* method attributes.
-    let { method, action } = methodInfo
-    if (submitter) {
-      const fa = submitter.getAttribute('formaction')
-      if (fa) action = fa
-      const fm = submitter.getAttribute('formmethod')
-      if (fm) method = fm.toUpperCase() === 'POST' ? 'POST' : 'GET'
-      if (submitter.hasAttribute('h-get')) {
-        method = 'GET'
-        const u = submitter.getAttribute('h-get'); if (u) action = u
-      } else for (const m of MUT_METHODS)
-        if (submitter.hasAttribute(`h-${m}`)) { method = m.toUpperCase() as HttpMethod; break }
-    }
-    const isGet = method === 'GET'
-
-    // Auto-push the URL only for a genuine boosted navigation: the trigger is the
-    // element's default interaction (a click/submit, not every/load/intersect or
-    // a custom/from: event) AND the swap targets the boost default (the whole
-    // body), not a sub-region. In-place GET loaders (pollers, lazy hydration,
-    // infinite-scroll sentinels, region updates) must not rewrite the address bar
-    // and break reload; authors force history either way with h-push-url.
-    const autoPush = boost && isGet && evt.type === defaultTrigger && tgtSel === 'body'
-
-    const cfg: HConfig = {
-      trigger: evt, action, method,
-      target, swap, transition, body: isGet || method === 'DELETE' ? null : body, headers
-    }
-
-    if (!emit(el, 'before-request', { cfg })) return
-
-    // h-disable: absent => auto-disable submit controls during mutations only;
-    // "" (present) or a selector => disable on any method; "false" => opt out.
-    // A selector value also disables the matched elements.
-    const isMut = !isGet, disVal = el.getAttribute('h-disable')
-    const force = disVal !== null && disVal !== 'false'
-    const disEls: Element[] = []
-    if (disVal !== 'false' && (isMut || force)) {
-      if (el.tagName === 'FORM') disEls.push(...el.querySelectorAll('button, input[type="submit"]'))
-      else disEls.push(el)
-    }
-    if (disVal && disVal !== 'false') disEls.push(...document.querySelectorAll(disVal))
-    const indSel = attr(el, 'h-indicator')
-    const ind = indSel ? $(indSel) : null
-
-    // Decide whether this request feeds the global data-h-busy counter (the
-    // attribute is flipped inside the try below). Background triggers
-    // (every/load/intersect) and prefetch are quiet by default so they don't
-    // flash a site-wide loader; h-busy is the explicit override either way
-    // ("false" opts a foreground request out, "true" opts a background one in).
-    const busyAttr = el.getAttribute('h-busy')
-    const busy = busyAttr === 'false' ? false
-      : busyAttr === 'true' ? true
-      : !BACKGROUND_TRIGGERS.has(evt.type)
+    if (sync === 'drop' && st.ctl_) return
+    // Each request bumps the element's sequence, so a deferred (re-entered)
+    // swap from a superseded request can tell it is stale and step aside.
+    const seq = st.seq_ = (st.seq_ || 0) + 1
+    let controller: AbortController | undefined, cfg: HConfig | undefined
+    let disEls: Element[] = [], ind: Element[] = [], busy = false
 
     try {
-      // Activate the in-flight affordances inside the try so that a throw during
-      // request setup (an invalid optimistic selector, query-string building)
-      // can't strand them: the finally below always pairs with these.
-      toggleDisabled(disEls, true)
-      if (ind) ind.classList.add('h-loading')
-      if (busy) setBusy(1)
+      if (sync === 'abort') st.ctl_?.abort()
+      if (sync) st.ctl_ = controller = new AbortController()
+
+      let body = form ? new FormData(form) : null
+      const subName = sub?.getAttribute('name')
+      if (subName) body!.append(subName, (sub as HTMLButtonElement).value)
+      const incSel = src('h-include')
+      if (incSel) {
+        body ||= new FormData()
+        for (const inc of document.querySelectorAll(incSel))
+          for (const f of inc.matches(FIELDS) ? [inc] : inc.querySelectorAll(FIELDS)) addField(body, f as Field)
+      }
+
+      const tgtSel = targetOf(el, src('h-target'))
+      const target = tgtSel ? $(tgtSel) ?? el : el
+      // h-swap is "<strategy> [transition]"; the optional `transition` modifier (or
+      // a standalone h-transition attribute) opts this swap into a View Transition.
+      const [swap, ...swapMods] = (src('h-swap') || 'inner').split(/\s+/)
+      const transition = swapMods.includes('transition') || has(el, 'h-transition')
+      const selDefault = targetOf(el, src('h-select'))
+
+      // Resolve the request line, letting the submitter override the form: native
+      // formaction/formmethod first (standard HTML), then h-* method attributes,
+      // whose non-empty value also sets the URL.
+      let { method, action } = mi
+      if (sub) {
+        action = sub.getAttribute('formaction') || action
+        const fm = sub.getAttribute('formmethod')
+        if (fm) method = postOrGet(fm)
+        for (const m of ['get', ...MUT_METHODS]) if (has(sub, `h-${m}`)) {
+          method = upper(m)
+          action = sub.getAttribute(`h-${m}`) || action
+          break
+        }
+      }
+      const isGet = method === 'GET'
+
+      // Helm's own headers go to same-origin URLs only.
+      const same = sameOrigin(action)
+      const headers = mergeHeaders(same ? hdrs(tgtSel) : {}, src('h-headers'))
+      // h-selection: send a field's caret as H-Selection-Start/End so the server can
+      // detect the active token exactly instead of assuming it's at the end of the
+      // value. Absent => off; "" => the requesting element itself; a selector => that field.
+      const selnAttr = src('h-selection')
+      if (same && selnAttr !== null) {
+        const field = selnAttr ? $(selnAttr) : el
+        if ((field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement) && field.selectionStart != null) {
+          headers['H-Selection-Start'] = String(field.selectionStart)
+          headers['H-Selection-End'] = String(field.selectionEnd ?? field.selectionStart)
+        }
+      }
+
+      // Auto-push the URL only for a genuine boosted navigation: the trigger is the
+      // element's default interaction (a click/submit, not every/load/intersect or
+      // a custom/from: event) AND the swap targets the boost default (the whole
+      // body), not a sub-region. In-place GET loaders must not rewrite the address
+      // bar and break reload; authors force history either way with h-push-url.
+      const autoPush = boosted(el) && isGet && evt.type === defaultTrigger && tgtSel === 'body'
+
+      cfg = {
+        trigger: evt, action, method, target, swap: isSwap(swap) ? swap : 'inner', transition,
+        body: isGet || method === 'DELETE' ? null : body, headers, signal: controller?.signal,
+      }
+      if (!emit(el, 'before-request', { cfg })) return
+
+      // h-disable: absent => auto-disable submit controls during mutations only;
+      // "" (present) or a selector => disable on any method; "false" => opt out.
+      // A selector value also disables the matched elements. Controls the author
+      // already disabled are left alone, so they stay disabled afterwards.
+      const disVal = src('h-disable')
+      const dis: Element[] = []
+      if (disVal !== 'false' && (!isGet || disVal !== null))
+        dis.push(...(form ? form.querySelectorAll('button, input[type="submit"]') : [el]))
+      if (disVal && disVal !== 'false') dis.push(...document.querySelectorAll(disVal))
+      const indSel = src('h-indicator'), indEl = indSel && $(indSel)
+      // Background triggers and prefetch stay out of data-h-busy by default; h-busy
+      // overrides ("false" opts a foreground request out, "true" a background one in).
+      const busyAttr = src('h-busy')
+      bump(offs, disEls = dis.filter(e => offs.get(e) || !isOff(e)), 1, setOff)
+      bump(loads, ind = indEl ? [indEl] : [], 1, setLoad)
+      busy = busyAttr === 'false' ? false : busyAttr === 'true' || !BACKGROUND_TRIGGERS.includes(evt.type)
+      if (busy) bump(busies, [root], 1, setBusy)
 
       // h-optimistic="class:NAME": flip a local class instantly so the control
       // reflects its new state before the round-trip completes. The optimistic
       // element is h-optimistic-target, else the resolved swap target, else el.
-      // Record the pre-toggle state so an h:error can revert; the normal response
-      // swap reconciles it (if it WAS the target, the swap replaces it outright).
-      // The pending state must survive a swap-less finish (the nip07 sign deferral)
-      // until its continuation swaps or errors, so only a real swap (reconcile) or
-      // h:error (revert) clears it. Only the class: op exists; grammar stays open.
-      const optSpec = el.getAttribute('h-optimistic')
-      if (optSpec?.startsWith('class:')) {
-        const cls = optSpec.slice(6)
-        const optSel = el.getAttribute('h-optimistic-target')
+      // The pre-toggle state is kept until a real swap reconciles it or h:error
+      // reverts it; a repeat click while pending keeps the original state.
+      const optSpec = src('h-optimistic')
+      const cls = optSpec?.startsWith('class:') && optSpec.slice(6)
+      if (cls) {
+        const optSel = src('h-optimistic-target')
         const optEl = (optSel ? $(optSel) : cfg.target) ?? el
-        if (cls) {
-          state(el).opt = { el: optEl, cls, had: optEl.classList.contains(cls) }
-          optEl.classList.toggle(cls)
-        }
+        st.opt_ ||= { el_: optEl, cls_: cls, had_: optEl.classList.contains(cls) }
+        optEl.classList.toggle(cls)
       }
 
-      let url = cfg.action
-      if (body && cfg.method === 'GET') {
-        const p = new URLSearchParams(body as any)
-        if (p.toString()) url += (url.includes('?') ? '&' : '?') + p
+      // GET and DELETE carry their data in the query string. A GET form replaces
+      // its action's query, as a native submission does.
+      const inQuery = cfg.method === 'GET' || cfg.method === 'DELETE'
+      let url = form && cfg.method === 'GET' ? cfg.action.split(/[?#]/)[0] : cfg.action
+      if (body && inQuery) {
+        const p = new URLSearchParams()
+        for (const [k, v] of body) p.append(k, typeof v === 'string' ? v : v.name)
+        const q = p + ''
+        if (q) url += (url.includes('?') ? '&' : '?') + q
       }
 
-      let res: Response
-      let html: string
-      const cached = isGet ? prefetchCache.get(url) : null
-
-      if (cached && cached.expires > Date.now()) {
-        const { response, text } = await cached.promise
-        res = response
-        html = extractTitle(text)
-        prefetchCache.delete(url)
-      } else {
-        res = await fetch(url, { method: cfg.method, headers: cfg.headers, body: cfg.body, signal: controller?.signal })
-        html = extractTitle(await res.text())
-      }
-      // Server-driven navigation (works on any status): the response is the
-      // engine of state transitions and may redirect/refresh the whole client.
-      // Response-driven navigation is same-origin by default to avoid being an
-      // open-redirect surface; cross-origin redirects need an explicit opt-in.
+      // A prefetched response is used once; a failed prefetch falls through to a
+      // live request instead of failing the click.
+      const key = url + ' ' + tgtSel, cached = cfg.method === 'GET' && prefetchCache.get(key)
+      if (cached) prefetchCache.delete(key)
+      const got = (cached && cached.exp_ > Date.now() && await cached.got_.catch(() => null)) || await (async () => {
+        const response = await fetch(url, { method: cfg!.method, headers: cfg!.headers, body: cfg!.body, signal: controller?.signal })
+        return { res_: response, text_: await response.text() }
+      })()
+      const res = got.res_
       const H = (n: string) => res.headers.get(n)
-      if (H('H-Refresh') === 'true') { location.reload(); return }
+
+      // Server-driven navigation (works on any status). Response-driven navigation
+      // is same-origin by default to avoid being an open-redirect surface; a
+      // cross-origin H-Redirect needs <html h-allow-cross-origin>, and even then
+      // only to http(s), never a script URL.
+      if (H('H-Refresh') === 'true') return location.reload()
       const redirect = H('H-Redirect')
       if (redirect) {
-        if (sameOrigin(redirect) || document.documentElement.hasAttribute('h-allow-cross-origin')) location.href = redirect
-        else emit(el, 'error', { cfg, error: Error('cross-origin H-Redirect blocked') })
+        if (sameOrigin(redirect) || (has(root, 'h-allow-cross-origin') && /^https?:$/.test(new URL(redirect, location.href).protocol)))
+          location.href = redirect
+        else fail(el, { cfg, error: Error('cross-origin H-Redirect blocked') })
         return
       }
-      const location_ = H('H-Location')
-      if (location_) {
-        if (sameOrigin(location_)) await navigate(location_)
-        else emit(el, 'error', { cfg, error: Error('cross-origin H-Location blocked') })
+      const loc = H('H-Location')
+      if (loc) {
+        if (sameOrigin(loc)) await navigate(loc)
+        else fail(el, { cfg, error: Error('cross-origin H-Location blocked') })
         return
       }
-      // Hand off to the shared "apply response" pipeline (gate true emits the
-      // cancelable h:before-swap; a canceled listener can re-enter via
-      // detail.swap). H-Trigger fires inside on receive, before the swap.
-      await applyResponse(el, cfg, res, html, autoPush, tgtSel, selDefault, url, true)
+
+      // Apply a response: honor its placement headers, then place 4xx/5xx errors or
+      // run the swap pipeline (OOB, view-transition-wrapped swap, h:swapped,
+      // scroll/focus, push/replace URL). `gate` true emits the cancelable
+      // h:before-swap; a canceled listener re-enters via detail.swap with gate
+      // false, so the default swap never double-fires.
+      const c = cfg
+      const apply = async (res: Response, raw: string, url: string, gate: boolean, title0 = ''): Promise<void> => {
+        const H = (n: string) => res.headers.get(n)
+        let [html, title] = splitTitle(raw)
+        title ||= title0
+        // H-Trigger fires on receive (pre-swap, htmx parity); H-Trigger-After-Swap
+        // fires once the swap is applied so handlers can see the new DOM.
+        const trig = H('H-Trigger')
+        if (trig) fireTriggers(el, trig)
+
+        // The response may override the client's placement and selection, so the
+        // requesting element needn't carry out-of-band layout knowledge.
+        const selSel = H('H-Reselect') ?? selDefault
+        if (selSel) html = selectFragment(html, selSel)
+        // H-Retarget: relative keywords (this/closest/find) resolve against the
+        // trigger; any other value is a document-wide querySelector. A relative
+        // retarget that can't resolve (the trigger's row is already gone) skips the
+        // swap; a plain selector miss keeps the original target.
+        const reTarget = H('H-Retarget')?.trim()
+        const t = reTarget && resolveTarget(reTarget, el)
+        if (t) c.target = t
+        const miss = !!reTarget && !t && isRelTarget(reTarget)
+        const reSwap = H('H-Reswap')
+        if (isSwap(reSwap)) c.swap = reSwap
+        // A trigger-relative retarget isn't a document selector, so it is never
+        // stored as the history target; popstate would fail to resolve it.
+        const histTarget = (reTarget && !isRelTarget(reTarget) ? reTarget : null) || tgtSel || null
+
+        if (res.status >= 400) {
+          // Error placement: server-driven via H-Retarget, else a conventional
+          // [h-error] region if the page provides one; h:error always fires.
+          const errTgt = reTarget ? !miss && c.target : $('[h-error]')
+          if (errTgt) doSwap(errTgt, html, isSwap(reSwap) ? reSwap : 'inner')
+          return fail(el, { cfg: c, response: res, html })
+        }
+        if (miss) return
+
+        let taken = false
+        const detail: BeforeSwapDetail = {
+          cfg: c, response: res, html,
+          swap: async (h, r = res, u = url) => {
+            taken = true
+            if (st.seq_ === seq) await apply(r, h, u, false, title)
+          },
+        }
+        // Invoking detail.swap suppresses the default swap even if the listener
+        // forgot preventDefault(), so the two can't both run.
+        if (gate && (!emit(el, 'before-swap', detail) || taken)) return
+
+        if (title) document.title = title
+        html = processOOB(html)
+        // h-scroll value is "<target> [behavior]", e.g. "top instant" or "#anchor smooth".
+        const [scrollTarget, scrollTok] = (src('h-scroll') || '').split(/\s+/)
+        const scrollBeh = scrollBehavior(scrollTok)
+        const scrollEl = c.target
+        const doIt = () => doSwap(c.target, html, c.swap)
+        // View Transitions are opt-in: per swap via cfg.transition, or globally
+        // with <html h-view-transitions>.
+        if (document.startViewTransition && (c.transition || has(root, 'h-view-transitions'))) {
+          const vt = document.startViewTransition(doIt)
+          // A near-simultaneous swap skips this transition; its ready/finished
+          // reject with a benign "Skipped ViewTransition" although the DOM was
+          // swapped. Swallow those and await updateCallbackDone, so a genuine error
+          // thrown by the swap still surfaces as h:error.
+          vt.ready?.catch(() => {})
+          vt.finished?.catch(() => {})
+          await vt.updateCallbackDone
+        } else doIt()
+
+        // The authoritative fragment is in, so pending optimistic state is settled.
+        st.opt_ = undefined
+
+        emitUp(el, 'swapped', { cfg: c, response: res, html })
+        const trigAfter = H('H-Trigger-After-Swap')
+        if (trigAfter) fireTriggers(el, trigAfter)
+
+        if (scrollTarget) {
+          if (scrollTarget === 'target' && c.swap === 'outer') {
+            const newEl = scrollEl.id ? document.getElementById(scrollEl.id) : null
+            newEl?.scrollIntoView({ behavior: scrollBeh, block: 'start' })
+          } else doScroll(c.target, scrollTarget, scrollBeh)
+        }
+
+        // h-reset: clear the originating form after a successful swap (opt-in).
+        if (src('h-reset') !== null) (form || el.closest('form'))?.reset()
+
+        const focusSel = src('h-focus')
+        if (focusSel) ($(focusSel) as HTMLElement | null)?.focus?.()
+
+        // URL changes: server headers (H-Push-Url / H-Replace-Url) win over
+        // attributes; a genuine boosted GET navigation pushes by default. A value
+        // of "false" suppresses; any other value is the URL to write. Only
+        // same-origin URLs can enter history, so others are ignored.
+        const pick = (hdr: string | null, a: string | null, auto: boolean) =>
+          hdr ? hdr !== 'false' && hdr : a !== 'false' && (a !== null || auto) && url
+        const pushUrl = pick(H('H-Push-Url'), src('h-push-url'), autoPush)
+        const navUrl = pushUrl || pick(H('H-Replace-Url'), src('h-replace-url'), false)
+        if (navUrl && sameOrigin(navUrl))
+          history[pushUrl ? 'pushState' : 'replaceState'](hstate(navUrl, histTarget, c.swap, selSel || null), '', navUrl)
+      }
+      await apply(res, got.text_, url, true)
     } catch (error) {
-      if ((error as Error).name === 'AbortError') return
-      emit(el, 'error', { cfg, error })
+      if ((error as Error).name !== 'AbortError') fail(el, { cfg, error })
     } finally {
-      // Only clear the abort slot if it still points at THIS request's controller.
-      // A superseded request (aborted by a newer one under h-sync="abort") must not
-      // wipe the successor's controller, or a third request wouldn't abort it and
-      // concurrent swaps could land out of order (the exact thing abort prevents).
-      if (st.abort === controller) st.abort = undefined
-      toggleDisabled(disEls, false)
-      if (ind) ind.classList.remove('h-loading')
-      if (busy) setBusy(-1)
+      // Only clear the abort slot if it still points at THIS request's controller,
+      // so a superseded request can't wipe its successor's.
+      if (st.ctl_ === controller) st.ctl_ = undefined
+      bump(offs, disEls, -1, setOff)
+      bump(loads, ind, -1, setLoad)
+      if (busy) bump(busies, [root], -1, setBusy)
     }
   }
 
+  // Every trigger runs through `run`: once helmjs claims an event, the browser's
+  // default (native submit or navigation) is prevented at once, before any
+  // debounce or throttle delay, so it can never slip through.
   for (const triggerSpec of triggers) {
-    const { event, mods } = parseTrigger(triggerSpec)
+    const [event, mods] = parseTrigger(triggerSpec)
     let handler: (evt: Event) => void = baseHandler
-
-    if (mods.has('debounce')) handler = debounce(handler, parseInt(mods.get('debounce')!) || 300)
-    if (mods.has('throttle')) handler = throttle(handler, parseInt(mods.get('throttle')!) || 300)
+    if (mods.has('debounce')) handler = debounce(handler, parseTTL(mods.get('debounce')) || 300)
+    if (mods.has('throttle')) handler = throttle(handler, parseTTL(mods.get('throttle')) || 300)
+    const run = (e: Event) => {
+      if (!attached(el) || !findMethod(el)) return
+      if (e.cancelable) e.preventDefault()
+      handler(e)
+    }
 
     const fromSel = mods.get('from')
     const listenTarget = fromSel ? $(fromSel) : el
 
     if (event === 'intersect') {
-      const threshold = parseFloat(mods.get('threshold') ?? '0')
-      const rootMargin = mods.get('root-margin') ?? '0px'
       const obs = new IntersectionObserver((entries) => {
-        // Sentinel swapped out of the DOM: the browser reports a final
-        // non-intersecting entry on removal, so disconnect here rather than leaking
-        // the observer + detached element (mirrors the `every` detach guard).
-        if (!document.contains(el)) { obs.disconnect(); return }
-        for (const entry of entries) {
-          if (entry.isIntersecting) {
-            handler(new CustomEvent('intersect', { detail: entry }))
-            if (mods.has('once')) obs.disconnect()
-          }
+        for (const entry of entries) if (entry.isIntersecting) {
+          run(new CustomEvent('intersect', { detail: entry }))
+          if (mods.has('once')) obs.disconnect()
         }
-      }, { threshold, rootMargin })
+      }, { threshold: parseFloat(mods.get('threshold') ?? '0'), rootMargin: mods.get('root-margin') ?? '0px' })
       obs.observe(el)
+      onGone(el, () => obs.disconnect())
     } else if (event === 'every') {
-      // Polling: re-run the request on an interval, stopping when detached. The
-      // `visible` modifier pauses ticks while the tab is hidden and fires once on
-      // return (skip background relay round-trips; refresh instantly on focus).
+      // Polling. The `visible` modifier pauses ticks while the tab is hidden and
+      // fires once on return.
       let ms = 0
-      for (const k of mods.keys()) { const t = parseTTL(k); if (t) { ms = t; break } }
-      const pauseHidden = mods.has('visible')
-      let cleanup = () => {}
-      const tick = () => {
-        if (!document.contains(el)) { clearInterval(id); cleanup(); return }
-        if (pauseHidden && document.hidden) return
-        handler(new CustomEvent('every'))
-      }
+      for (const k of mods.keys()) if ((ms = parseTTL(k))) break
+      const hidden = () => mods.has('visible') && document.hidden
+      const tick = () => hidden() || run(new CustomEvent('every'))
       const id = setInterval(tick, ms || 30000)
-      if (pauseHidden) {
-        const onVis = () => { if (!document.hidden && document.contains(el)) handler(new CustomEvent('every')) }
-        document.addEventListener('visibilitychange', onVis)
-        cleanup = () => document.removeEventListener('visibilitychange', onVis)
+      onGone(el, () => clearInterval(id))
+      if (mods.has('visible')) {
+        document.addEventListener('visibilitychange', tick)
+        onGone(el, () => document.removeEventListener('visibilitychange', tick))
       }
     } else if (event === 'load') {
-      // Fire once as soon as the element is wired into the DOM (htmx parity):
-      // the lazy-hydration trigger. The native `load` event never fires on an
-      // arbitrary element, so binding it would be a silent no-op. A microtask
-      // lets the surrounding DOM settle first; delay:Ns staggers it. `once` is
-      // implicit. Skip if the element was detached before a delayed fire.
+      // Fire once as soon as the element is wired into the DOM (htmx parity): the
+      // lazy-hydration trigger. A microtask lets the surrounding DOM settle first;
+      // delay:N staggers it.
       const ms = parseTTL(mods.get('delay'))
-      const fire = () => { if (document.contains(el)) handler(new CustomEvent('load')) }
-      ms ? setTimeout(fire, ms) : queueMicrotask(fire)
+      const go = () => run(new CustomEvent('load'))
+      ms ? setTimeout(go, ms) : queueMicrotask(go)
     } else if (listenTarget) {
-      listenTarget.addEventListener(event, handler, { once: mods.has('once'), capture: mods.has('capture'), passive: mods.has('passive') })
+      const capture = mods.has('capture')
+      listenTarget.addEventListener(event, run, { once: mods.has('once'), capture, passive: mods.has('passive') })
+      if (listenTarget !== el) onGone(el, () => listenTarget.removeEventListener(event, run, capture))
     }
   }
-  state(el).init = true
-  emit(el, 'ready', {})
+  emit(el, 'ready')
 }
 
 const initSSE = (el: Element): void => {
-  if (state(el).sse || ignore(el)) return
   const url = attr(el, 'h-sse')
-  if (!url) return
+  if (!url || !claim(el, 's')) return
 
-  const routes = new Map<string, { target: string; swap: SwapStrategy }>()
+  const routes = new Map<string, [string, SwapStrategy]>()
   el.querySelectorAll('template[h-sse-on]').forEach(tmpl => {
     const ev = attr(tmpl, 'h-sse-on'), tgt = attr(tmpl, 'h-target')
-    if (ev && tgt) routes.set(ev, { target: tgt, swap: attr(tmpl, 'h-swap', 'append') as SwapStrategy })
+    if (ev && tgt) routes.set(ev, [tgt, attr(tmpl, 'h-swap', 'append') as SwapStrategy])
   })
 
   const defTarget = attr(el, 'h-target'), defSwap = attr(el, 'h-swap', 'append') as SwapStrategy
   const es = new EventSource(url)
-  state(el).sse = es
-  emit(el, 'sse-connect', { url })
+  // The connection lives exactly as long as its element.
+  onGone(el, () => es.close())
+  es.onopen = () => emit(el, 'sse-connect', { url })
 
   // Resolve the target, swap the (OOB-processed) event data, and fire sse-message.
   const swapMsg = (targetSel: string, swap: SwapStrategy, data: string, extra: object) => {
@@ -778,46 +780,41 @@ const initSSE = (el: Element): void => {
     if (target) { doSwap(target, processOOB(data), swap); emit(el, 'sse-message', { ...extra, data }) }
   }
 
-  routes.forEach((r, ev) => es.addEventListener(ev, (e: MessageEvent) => swapMsg(r.target, r.swap, e.data, { event: ev })))
+  routes.forEach(([t, sw], ev) => es.addEventListener(ev, (e: MessageEvent) => swapMsg(t, sw, e.data, { event: ev })))
   es.onmessage = (e: MessageEvent) => { if (defTarget) swapMsg(defTarget, defSwap, e.data, {}) }
   es.onerror = () => emit(el, 'sse-error', { url })
 }
 
 const initPrefetch = (el: Element): void => {
-  if (el.tagName !== 'A' || !has(el, 'h-get') || ignore(el)) return
   const url = el.getAttribute('href')
   // Prefetch only same-origin URLs: a speculative hover/scroll fetch should never
-  // fire a cross-origin GET (which can't be read back under CORS anyway, but would
-  // still hit a third party with the H-Request headers before the user commits).
-  if (!url || !sameOrigin(url)) return
+  // hit a third party before the user commits.
+  if (el.tagName !== 'A' || !has(el, 'h-get') || !url || !sameOrigin(url) || !claim(el, 'p')) return
 
-  const val = attr(el, 'h-prefetch', 'hover')
-  const parts = val.trim().split(/\s+/)
-  const trigger = parts[0] || 'hover'
-  const ttl = parseTTL(parts[1]) || 30000
+  const [trigger, ttlTok] = attr(el, 'h-prefetch').trim().split(/\s+/)
+  const ttl = parseTTL(ttlTok) || 30000
 
   const doPrefetch = () => {
-    const now = Date.now()
-    const cached = prefetchCache.get(url)
-    if (cached && cached.expires > now) return
-    const headers = mergeHeaders(hdrs(attr(el, 'h-target')), attr(el, 'h-headers'))
-    const promise = fetch(url, { headers }).then(async response => ({ response, text: await response.text() }))
-    // Drop stale entries, then bound the cache (Map preserves insertion order, so
-    // deleting the first key evicts the oldest) so it can't grow without limit.
-    for (const [k, v] of prefetchCache) if (v.expires <= now) prefetchCache.delete(k)
-    prefetchCache.set(url, { promise, expires: now + ttl })
+    const tgt = targetOf(el, el.getAttribute('h-target')), key = url + ' ' + tgt, now = Date.now()
+    if (prefetchCache.get(key)?.exp_! > now) return
+    const promise = fetch(url, { headers: mergeHeaders(hdrs(tgt), el.getAttribute('h-headers')) })
+      .then(async response => ({ res_: response, text_: await response.text() }))
+    promise.catch(() => {}) // a failure surfaces (if at all) when a click falls back
+    for (const [k, v] of prefetchCache) if (v.exp_ <= now) prefetchCache.delete(k)
+    prefetchCache.set(key, { got_: promise, exp_: now + ttl })
     while (prefetchCache.size > PREFETCH_MAX) prefetchCache.delete(prefetchCache.keys().next().value!)
   }
 
   if (trigger === 'intersect') {
     const obs = new IntersectionObserver((entries) => {
-      if (!document.contains(el)) { obs.disconnect(); return }
-      for (const entry of entries) if (entry.isIntersecting) { doPrefetch(); obs.disconnect() }
+      if (entries.some(e => e.isIntersecting)) { doPrefetch(); obs.disconnect() }
     })
     obs.observe(el)
+    onGone(el, () => obs.disconnect())
   } else {
-    el.addEventListener('mouseenter', doPrefetch, { once: true })
-    el.addEventListener('focus', doPrefetch, { once: true })
+    // Not `once`: after the entry expires, the next hover prefetches again.
+    el.addEventListener('mouseenter', doPrefetch)
+    el.addEventListener('focus', doPrefetch)
   }
 }
 
@@ -826,12 +823,9 @@ const initPrefetch = (el: Element): void => {
 // h-insert-target input/textarea at the live caret, optionally replacing a
 // trailing token (h-insert-replace, a regex matched against the value up to the
 // caret), then restore caret + focus and fire a bubbling `input` so anything
-// bound to the field re-runs (preview, validity, an h-trigger="input" suggest
-// request, which now sees no active token and closes its dropdown).
+// bound to the field re-runs.
 const initInsert = (el: Element): void => {
-  const st = state(el)
-  if (st.insert || ignore(el)) return
-  st.insert = true
+  if (!claim(el, 'n')) return
   el.addEventListener('click', (evt) => {
     const sel = attr(el, 'h-insert-target')
     const tgt = sel ? $(sel) : null
@@ -856,15 +850,10 @@ const initInsert = (el: Element): void => {
 // h-combobox on the field points at the popup container; its `[role=option]`
 // children are the items (server-rendered, so they re-render freely). The active
 // item lives in the DOM as the `h-active` class, so this stays stateless across
-// re-renders: a fresh dropdown starts with nothing active (or the server can
-// pre-highlight one by rendering it with class="h-active"). Arrow keys move the
-// highlight, Enter clicks the active item (firing its h-insert), Escape closes.
-// Keys are only intercepted while the popup has options, so an empty/closed
-// dropdown leaves normal caret movement and Enter (newline/submit) untouched.
+// re-renders. Arrow keys move the highlight, Enter clicks the active item, Escape
+// closes. Keys are only intercepted while the popup has options.
 const initCombobox = (el: Element): void => {
-  const st = state(el)
-  if (st.combobox || ignore(el)) return
-  st.combobox = true
+  if (!claim(el, 'c')) return
   const setActive = (opts: Element[], i: number) => {
     el.removeAttribute('aria-activedescendant')
     opts.forEach((o, j) => {
@@ -880,8 +869,8 @@ const initCombobox = (el: Element): void => {
     const popup = sel ? $(sel) : null
     if (!popup) return
     const opts = [...popup.querySelectorAll('[role="option"]')]
-    if (e.key === 'Escape') { if (!opts.length) return; popup.innerHTML = ''; el.removeAttribute('aria-activedescendant'); e.preventDefault(); return }
     if (!opts.length) return
+    if (e.key === 'Escape') { popup.innerHTML = ''; el.removeAttribute('aria-activedescendant'); e.preventDefault(); return }
     const idx = opts.findIndex(o => o.classList.contains('h-active')), last = opts.length - 1
     if (e.key === 'ArrowDown') { e.preventDefault(); setActive(opts, idx < 0 || idx === last ? 0 : idx + 1) }
     else if (e.key === 'ArrowUp') { e.preventDefault(); setActive(opts, idx <= 0 ? last : idx - 1) }
@@ -890,78 +879,69 @@ const initCombobox = (el: Element): void => {
 }
 
 const initEl = (el: Element): void => {
-  if (findMethod(el)) init(el)
+  init(el)
   if (has(el, 'h-sse')) initSSE(el)
   if (has(el, 'h-prefetch')) initPrefetch(el)
   if (has(el, 'h-insert')) initInsert(el)
   if (has(el, 'h-combobox')) initCombobox(el)
 }
 
+// Everything helmjs wires. `[h-boost] a[href]` also matches links whose h-boost
+// ancestor sits outside the processed node, so swapped-in boosted content works.
+const SELECTOR = [...MUT_METHODS, 'get', 'sse', 'prefetch', 'insert', 'combobox'].map(a => `[h-${a}]`) +
+  ',[h-boost] a[href],[h-boost] form[action]'
+
 const process = (node: Node): void => {
-  if (!(node instanceof Element) || ignore(node)) return
-  initEl(node)
-  node.querySelectorAll('[h-get], [h-post], [h-put], [h-patch], [h-delete], [h-sse], [h-prefetch], [h-insert], [h-combobox]').forEach(initEl)
-  // Boosted plain controls: upgrade native <a href>/<form action> with no h-* attrs.
-  if (node.closest('[h-boost]')) node.querySelectorAll('a[href], form[action]').forEach(initEl)
-  node.querySelectorAll('[h-boost] a[href], [h-boost] form[action]').forEach(initEl)
+  if (node instanceof Element && !ignore(node)) [node, ...node.querySelectorAll(SELECTOR)].forEach(initEl)
 }
 
-const observer = new MutationObserver(recs => { for (const r of recs) r.addedNodes.forEach(process) })
+const observer = new MutationObserver(recs => {
+  for (const r of recs) r.addedNodes.forEach(process)
+  if (recs.some(r => r.removedNodes.length)) sweep()
+})
 
-const start = () => { observer.observe(document.documentElement, { childList: true, subtree: true }); process(document.body) }
+const start = () => { observer.observe(root, { childList: true, subtree: true }); process(document.body) }
 document.readyState === 'loading' ? document.addEventListener('DOMContentLoaded', start) : start()
 
 document.addEventListener('h:process', (e) => process(e.target as Node))
-
-// h-optimistic revert: an h:error on (or under) an element with pending
-// optimistic state rolls the class back to its pre-toggle value and clears the
-// state. helmjs's request catch emits h:error for network errors and 4xx/5xx,
-// and the nip07 sign bridge emits it on the originating element when signing is
-// rejected, so this one listener covers them all. A swap-less success (the
-// deferred sign flow) never fires h:error, so the class correctly persists.
-document.addEventListener('h:error', (e) => {
-  for (let n = e.target as Element | null; n; n = n.parentElement) {
-    const st = elState.get(n)
-    if (st?.opt) { st.opt.el.classList.toggle(st.opt.cls, st.opt.had); st.opt = undefined; return }
-  }
-})
+document.addEventListener('h:error', (e) => revert(e.target as Element))
 
 // h-dismiss: opt a <details> dropdown into "light dismiss" (close on an outside
 // click or Escape), which browsers implement for the Popover API but not for
-// <details>. Opt-in, so disclosure <details> (FAQ expandos) are untouched. Two
-// delegated document listeners, registered once here, cover every current and
-// future [h-dismiss] element (they're server-rendered and swapped in/out), so we
-// never bind per-element. A click on/inside an open dropdown - its <summary>, a
-// menu item, a nested <form h-post>'s submit - is excluded by contains(), so it
-// stays open and keeps working; only clicks outside close it. The <summary>
-// click that opens a details is inside it (and the native toggle runs after this
-// bubble-phase listener anyway), so opening never immediately re-closes.
+// <details>. Two delegated document listeners cover every current and future
+// [h-dismiss] element. A click inside an open dropdown (its <summary>, a menu
+// item, a nested form's submit) is excluded by contains(), so it keeps working.
 const dismissOpen = (): Element[] => [...document.querySelectorAll('details[h-dismiss][open]')]
 document.addEventListener('click', (e) => {
-  const t = e.target as Node
-  for (const d of dismissOpen()) if (!d.contains(t)) d.removeAttribute('open')
+  for (const d of dismissOpen()) if (!d.contains(e.target as Node)) d.removeAttribute('open')
 })
 document.addEventListener('keydown', (e) => {
-  if ((e as KeyboardEvent).key !== 'Escape') return
+  if (e.key !== 'Escape') return
   const open = dismissOpen()
-  if (!open.length) return
   // Prefer closing the dropdown holding focus; if focus is elsewhere, close all.
-  const t = e.target as Node
-  const focused = open.filter(d => d.contains(t))
+  const focused = open.filter(d => d.contains(e.target as Node))
   for (const d of (focused.length ? focused : open)) d.removeAttribute('open')
 })
 
-history.replaceState({ h: true, url: location.href, target: null, swap: 'inner', select: null, title: document.title } as HState, '')
+// Seed the first history entry so going back to it reloads; keep any state an
+// app (or an earlier helmjs entry, after a reload) already put there.
+if (!history.state) history.replaceState(hstate(location.href, null, 'inner', null), '')
 
-window.addEventListener('popstate', async (e) => {
+// Restore a helmjs history entry by re-fetching it from the server. Only
+// idempotent swaps (inner/outer/morph) can be replayed; anything else, a missing
+// target, or a failed fetch falls back to a full reload. A newer popstate wins
+// over a slower earlier one.
+let pops = 0
+addEventListener('popstate', async (e) => {
   const s = e.state as HState | null
   if (!s?.h) return
+  const n = ++pops
   if (s.title) document.title = s.title
-  if (!s.target) { location.reload(); return }
-  const target = $(s.target)
-  if (!target) { location.reload(); return }
   try {
-    let html = await fetchHtml(s.url, s.target)
+    const target = s.target && /^(inner|outer|morph)$/.test(s.swap) && $(s.target)
+    if (!target) throw 0
+    let [html] = await fetchHtml(s.url, s.target!)
+    if (n !== pops) return
     if (s.select) html = selectFragment(html, s.select)
     doSwap(target, html, s.swap)
   } catch { location.reload() }

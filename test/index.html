@@ -18,6 +18,9 @@
       border-radius: 8px;
     }
     h2 { margin-top: 0; }
+    html[data-h-busy]::before { content: ""; position: fixed; inset: 0 0 auto; height: 3px; background: #0a7; }
+    #star button.on { color: #c90; }
+    #mention-list .h-active { background: #def; }
     button, a.button {
       padding: 0.5rem 1rem;
       cursor: pointer;
@@ -107,9 +110,9 @@
 
   <!-- Test 3: Morph (focus preservation) -->
   <section>
-    <h2>3. Morph - Focus Preservation (default swap)</h2>
-    <p>Type in the input, then click refresh. Your text should be preserved!</p>
-    <a href="/api/morph-demo" h-get h-target="#morph-container" class="button">Refresh (morph default)</a>
+    <h2>3. Morph: focus preservation (h-swap="morph")</h2>
+    <p>Type in the input, then click refresh. With morph your text survives; with the default inner swap it is replaced.</p>
+    <a href="/api/morph-demo" h-get h-target="#morph-container" h-swap="morph" class="button">Refresh (morph)</a>
     <a href="/api/morph-demo" h-get h-target="#morph-container" h-swap="inner" class="button">Refresh with innerHTML</a>
     <div id="morph-container">
       <input type="text" id="search-input" placeholder="Type here..." style="margin: 1rem 0; display: block;">
@@ -517,6 +520,77 @@
     <p><small>After submit, cursor automatically returns to the input field for quick follow-up messages.</small></p>
   </section>
 
+  <!-- Test 26: h-boost -->
+  <section>
+    <h2>26. Boost (h-boost)</h2>
+    <p>Plain links inside <code>h-boost</code> become partial requests. This demo targets a region so the test page survives; a real boosted navigation swaps <code>&lt;body&gt;</code> and pushes history. The external link stays a normal navigation.</p>
+    <nav h-boost>
+      <a href="/page/home" h-target="#boost-out" class="button">Home</a>
+      <a href="/page/about" h-target="#boost-out" class="button">About</a>
+      <a href="https://example.com/" class="button">example.com (native)</a>
+    </nav>
+    <div id="boost-out" style="margin-top: 0.5rem; padding: 0.5rem; background: #f9f9f9; border-radius: 4px;"><em>Boosted content appears here</em></div>
+  </section>
+
+  <!-- Test 27: load trigger -->
+  <section>
+    <h2>27. Lazy hydration (h-trigger="load")</h2>
+    <div h-get="/api/lazy" h-trigger="load delay:500ms" h-swap="inner"><em>Loading after 500ms...</em></div>
+  </section>
+
+  <!-- Test 28: data-h-busy -->
+  <section>
+    <h2>28. Global busy flag (data-h-busy)</h2>
+    <p>While a foreground request runs, <code>&lt;html data-h-busy&gt;</code> is set; the bar at the top of the page is pure CSS.</p>
+    <button h-get="/api/busy" h-target="#busy-out">Slow request (1.2s)</button>
+    <div id="busy-out"></div>
+  </section>
+
+  <!-- Test 29: h-optimistic -->
+  <section>
+    <h2>29. Optimistic UI (h-optimistic)</h2>
+    <p>The star flips instantly; the response reconciles it. Tick "fail" to see the class revert on h:error.</p>
+    <label><input type="checkbox" id="star-fail"> fail the next request</label>
+    <div id="star-wrap"></div>
+  </section>
+
+  <!-- Test 30: h-reset -->
+  <section>
+    <h2>30. Clear a form after success (h-reset)</h2>
+    <form action="/api/compose" method="post" h-post h-target="#compose-list" h-swap="append" h-reset>
+      <input name="text" placeholder="Write something" autocomplete="off">
+      <button>Post</button>
+    </form>
+    <ul id="compose-list"></ul>
+  </section>
+
+  <!-- Test 31: h-insert + h-combobox + h-selection -->
+  <section>
+    <h2>31. Typeahead (h-selection, h-combobox, h-insert)</h2>
+    <p>Type <code>@a</code> or <code>@c</code>, then use the arrow keys and Enter, or click a name.</p>
+    <input id="mention" name="q" autocomplete="off" style="width: 260px;"
+      h-get="/api/suggest" h-trigger="input debounce:150ms" h-include="#mention" h-selection h-target="#mention-list" h-combobox="#mention-list" h-busy="false">
+    <ul id="mention-list" role="listbox"></ul>
+  </section>
+
+  <!-- Test 32: h-dismiss -->
+  <section>
+    <h2>32. Light-dismiss dropdown (h-dismiss)</h2>
+    <details h-dismiss style="display: inline-block;">
+      <summary class="button">Menu</summary>
+      <div style="padding: 0.5rem; border: 1px solid #ccc; background: #fff;">Click outside or press Escape to close.</div>
+    </details>
+  </section>
+
+  <!-- Test 33: server-driven placement -->
+  <section>
+    <h2>33. Server-driven placement (H-Retarget, H-Reswap, H-Trigger)</h2>
+    <p>Each button posts with no target. The server answers with an empty body plus <code>H-Retarget: closest .card</code>, <code>H-Reswap: outer</code> and an <code>H-Trigger</code> toast event.</p>
+    <div class="card" style="padding: 0.5rem; margin: 0.25rem 0; background: #f9f9f9;">Card A <button h-post="/api/card-delete">Delete</button></div>
+    <div class="card" style="padding: 0.5rem; margin: 0.25rem 0; background: #f9f9f9;">Card B <button h-post="/api/card-delete">Delete</button></div>
+    <div id="toast" style="color: #155724;"></div>
+  </section>
+
   <script src="../dist/helm.js"></script>
   <script>
     // Mock server responses (intercept fetch)
@@ -532,10 +606,11 @@
       // Simulate network delay
       await new Promise(r => setTimeout(r, 200));
 
-      const path = new URL(url, location.origin).pathname;
-      const search = new URL(url, location.origin).searchParams;
+      const path = new URL(url, location.href).pathname;
+      const search = new URL(url, location.href).searchParams;
 
       let html = '';
+      let extra = {};
 
       if (path === '/api/hello') {
         html = `<p><strong>Hello from server!</strong> Time: ${new Date().toLocaleTimeString()}</p>`;
@@ -726,11 +801,47 @@
         </div>`;
       }
 
+      else if (path === '/api/lazy') {
+        html = `<p>Hydrated lazily at ${new Date().toLocaleTimeString()}</p>`;
+      }
+      else if (path === '/api/busy') {
+        await new Promise(r => setTimeout(r, 1200));
+        html = `<p>Done at ${new Date().toLocaleTimeString()}</p>`;
+      }
+      else if (path === '/api/star') {
+        if (document.getElementById('star-fail').checked) return new Response('', { status: 500 });
+        starred = !starred;
+        html = starButton();
+      }
+      else if (path === '/api/compose') {
+        html = `<li>${(options.body.get('text') || '').replace(/</g, '&lt;')}</li>`;
+      }
+      else if (path === '/api/suggest') {
+        const v = new URLSearchParams(url.split('?')[1] || '').get('q') || '';
+        const caret = Number(options.headers['H-Selection-Start'] ?? v.length);
+        const m = /@(\w*)$/.exec(v.slice(0, caret));
+        const people = ['alice', 'bob', 'carol', 'dave'].filter(n => m && n.startsWith(m[1]));
+        html = people.map(n => `<li role="option" id="opt-${n}" h-insert="@${n} " h-insert-target="#mention" h-insert-replace="@\\w*$">@${n}</li>`).join('');
+      }
+      else if (path === '/api/card-delete') {
+        // Server-driven placement: remove the clicked card with an empty body.
+        extra = { 'H-Retarget': 'closest .card', 'H-Reswap': 'outer', 'H-Trigger': JSON.stringify({ toast: 'Card deleted' }) };
+      }
+
       return new Response(html, {
         status: 200,
-        headers: { 'Content-Type': 'text/html' }
+        headers: { 'Content-Type': 'text/html', ...extra }
       });
     };
+
+    // Section 29: the star's markup, rendered by the mock server.
+    let starred = false;
+    const starButton = () => `<form id="star" action="/api/star" method="post" h-post h-target="#star" h-swap="outer"
+      h-optimistic="class:on" h-optimistic-target="#star button"><button class="${starred ? 'on' : ''}">&#9733; ${starred ? 'Starred' : 'Star'}</button></form>`;
+    document.getElementById('star-wrap').innerHTML = starButton();
+
+    // Section 33: the toast event fired by the H-Trigger response header.
+    document.addEventListener('toast', (e) => { document.getElementById('toast').textContent = e.detail; });
 
     // Event logging
     const log = document.getElementById('event-log');
