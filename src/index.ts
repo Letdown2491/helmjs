@@ -911,11 +911,20 @@ document.addEventListener('h:error', (e) => revert(e.target as Element))
 // h-dismiss: opt a <details> dropdown into "light dismiss" (close on an outside
 // click or Escape), which browsers implement for the Popover API but not for
 // <details>. Two delegated document listeners cover every current and future
-// [h-dismiss] element. A click inside an open dropdown (its <summary>, a menu
-// item, a nested form's submit) is excluded by contains(), so it keeps working.
+// [h-dismiss] element. A click inside an open dropdown (its <summary>, a label,
+// a nested form's field) leaves it open, except on a menu item: choosing one
+// closes the menu, as the ARIA menu pattern does, so the choice reads as made
+// at once while its request runs. The close waits for the click's own
+// handling to finish, so the item's form still submits and its h-optimistic
+// class still lands.
 const dismissOpen = (): Element[] => [...document.querySelectorAll('details[h-dismiss][open]')]
+const MENU_ITEM = '[role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"]'
 document.addEventListener('click', (e) => {
-  for (const d of dismissOpen()) if (!d.contains(e.target as Node)) d.removeAttribute('open')
+  const item = (e.target as Element).closest?.(MENU_ITEM)
+  for (const d of dismissOpen()) {
+    if (!d.contains(e.target as Node)) d.removeAttribute('open')
+    else if (item && d.contains(item) && !e.defaultPrevented) setTimeout(() => d.removeAttribute('open'))
+  }
 })
 document.addEventListener('keydown', (e) => {
   if (e.key !== 'Escape') return

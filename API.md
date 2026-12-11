@@ -177,7 +177,7 @@ intent (pick a fragment), different layer: the server dictating it from the resp
 | `h-insert-replace` | any | Optional regex, matched against the target's value up to the caret; the (caret-anchored) match is replaced by the inserted text instead of a plain insert. |
 | `h-selection` | any | Send a field's caret as `H-Selection-Start`/`H-Selection-End` request headers. No value: the requesting element. Selector: that field. See [Caret position](#caret-position-h-selection). |
 | `h-combobox` | `<input>`/`<textarea>` | CSS selector for the suggestion popup; enables Arrow/Enter/Escape keyboard navigation of its `[role=option]` items. See [Text Insertion](#text-insertion-h-insert). |
-| `h-dismiss` | `<details>` | Opt a `<details>` dropdown into light-dismiss: an outside click or Escape closes it (removes `open`). No request. See [Light-dismiss dropdowns](#light-dismiss-dropdowns-h-dismiss). |
+| `h-dismiss` | `<details>` | Opt a `<details>` dropdown into light-dismiss: an outside click, Escape or choosing a menu item closes it (removes `open`). No request. See [Light-dismiss dropdowns](#light-dismiss-dropdowns-h-dismiss). |
 | `h-scroll-up` | any | Set a class (the value, else `h-scroll-up`) while the page is scrolled away from the top and the last scroll went up. See [Back-to-top](#back-to-top-h-scroll-up). |
 | `h-contextmenu` | any | The `id` of a popover that right-click opens at the pointer, instead of the browser's menu. See [Context menus](#context-menus-h-contextmenu). |
 | `h-key` | any | Keyboard shortcuts that click the element (or focus it, for a form field), in `aria-keyshortcuts` syntax. See [Keyboard shortcuts](#keyboard-shortcuts-h-key). |
@@ -694,6 +694,7 @@ While an `h-dismiss` `<details>` is open:
 
 - A click **outside** it (anywhere the element doesn't `contains()`) closes it.
 - **Escape** closes it (the one holding focus, else any open ones).
+- **Choosing a menu item** closes it: a click on an element inside it with `role="menuitem"`, `menuitemcheckbox` or `menuitemradio`, as the ARIA menu pattern does. The close comes once the click has been handled, so a menu item that submits a form still sends it and its `h-optimistic` class still applies; a click whose default is prevented leaves the menu open. Any other click inside (a label, a field, the summary) leaves it open.
 
 It's **opt-in**, so genuine disclosure widgets (FAQ expandos) are untouched.
 Implemented as two delegated document listeners registered once, so it applies to any current or future `h-dismiss` element (including server-rendered ones swapped in and out by helmjs) with no per-element wiring.

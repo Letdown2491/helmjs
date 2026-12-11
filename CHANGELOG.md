@@ -7,6 +7,11 @@ versions may include breaking changes).
 
 Entries for 0.1.0 to 0.6.0 are reconstructed from commit history and are approximate.
 
+## [Unreleased]
+
+### Changed
+- **Choosing a menu item closes its `h-dismiss` menu.** A click on an element with `role="menuitem"`, `menuitemcheckbox` or `menuitemradio` inside an open `h-dismiss` `<details>` now closes it, as the ARIA menu pattern does, so a choice reads as made the moment it's clicked instead of when its request returns. The close waits until the click has been handled, so the item's form still submits and its `h-optimistic` class still lands; a click whose default is prevented leaves the menu open. Other clicks inside the menu still leave it open. The bundle grows to 7,027 B gzipped.
+
 ## [0.16.0] - 2026-12-07
 
 Three opt-in interaction attributes that let a shared design work without app-specific script. Each needs no request and falls back to plain HTML with JS off. The bundle grows to 6,985 B gzipped.
