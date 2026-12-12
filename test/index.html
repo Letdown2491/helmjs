@@ -620,6 +620,14 @@
     <div id="key-out"></div>
   </section>
 
+  <!-- Test 37: h-copy -->
+  <section>
+    <h2>37. Copy to clipboard (h-copy)</h2>
+    <p>Click to copy. With JavaScript off, or where nothing can copy, the link opens instead.</p>
+    <a href="#copy-fallback" h-copy="note1helmjs" class="button">Copy post ID</a>
+    <p id="copy-fallback">note1helmjs</p>
+  </section>
+
   <script src="../dist/helm.js"></script>
   <script>
     // Mock server responses (intercept fetch)

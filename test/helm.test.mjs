@@ -1699,6 +1699,37 @@ test('h-dismiss: a click inside the open panel does NOT close it', () => {
   assert.equal($('#d').hasAttribute('open'), true)
 })
 
+for (const role of ['menuitem', 'menuitemcheckbox', 'menuitemradio']) {
+  test(`h-dismiss: choosing a ${role} closes the menu once the click is handled`, async () => {
+    mount(`<details id="d" h-dismiss open><summary>Menu</summary><button id="b" type="button" role="${role}">Pick</button></details>`)
+    click($('#b'))
+    assert.equal($('#d').hasAttribute('open'), true, 'still open while the click runs')
+    await tick()
+    assert.equal($('#d').hasAttribute('open'), false)
+  })
+}
+
+test('h-dismiss: a menu item still submits its form, with its optimistic class, as the menu closes', async () => {
+  setRouter(() => ({ body: '<div id="x">server</div>' }))
+  mount('<details id="d" h-dismiss open><summary id="s">React</summary>' +
+    '<form id="f" action="/t" h-post h-target="#x" h-swap="inner" h-optimistic="class:on" h-optimistic-target="#s">' +
+    '<button id="b" role="menuitem">Rocket</button></form></details><div id="x"></div>')
+  click($('#b'))
+  assert.ok($('#s').classList.contains('on'), 'the summary shows the choice at once')
+  await tick(10)
+  assert.equal($('#d').hasAttribute('open'), false, 'the menu closed')
+  assert.equal(captured.fetches.length, 1, 'the form was sent')
+  assert.equal($('#x').textContent, 'server')
+})
+
+test('h-dismiss: a menu item whose click is cancelled leaves the menu open', async () => {
+  mount('<details id="d" h-dismiss open><summary>Menu</summary><button id="b" type="button" role="menuitem">Pick</button></details>')
+  $('#b').addEventListener('click', (e) => e.preventDefault())
+  click($('#b'))
+  await tick()
+  assert.equal($('#d').hasAttribute('open'), true)
+})
+
 test('h-dismiss: clicking the summary opens without immediately re-closing', () => {
   mount('<details id="d" h-dismiss><summary id="s">Menu</summary><p>body</p></details>')
   assert.equal($('#d').hasAttribute('open'), false)

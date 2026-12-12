@@ -149,3 +149,61 @@ test('h-key: repeats, handled events and [h-ignore] content are skipped', () => 
   press('b')
   assert.deepEqual([a.length, b.length], [0, 0])
 })
+
+// ---------------------------------------------------------------------------
+// h-copy
+// ---------------------------------------------------------------------------
+
+import { clipboard, captured } from './harness.mjs'
+
+const click = (el) => {
+  const e = new window.MouseEvent('click', { bubbles: true, cancelable: true, button: 0 })
+  el.dispatchEvent(e)
+  return e
+}
+
+test('h-copy: copies its text instead of following the link, then marks the element', async () => {
+  mount('<a id="c" href="/copy/abc" h-copy="note1abc">Copy post ID</a>')
+  const seen = []
+  doc.addEventListener('h:copied', (e) => seen.push(e.detail.text), { once: true })
+  assert.equal(click($('#c')).defaultPrevented, true)
+  await tick()
+  assert.deepEqual(clipboard.written, ['note1abc'])
+  assert.equal($('#c').classList.contains('h-copied'), true)
+  assert.deepEqual(seen, ['note1abc'])
+  assert.equal(captured.redirect, null)
+})
+
+test('h-copy: without a secure context it uses the copy command', () => {
+  clipboard.secure = false
+  clipboard.exec = true
+  mount('<button id="c" h-copy="hello">Copy text</button>')
+  assert.equal(click($('#c')).defaultPrevented, true)
+  assert.deepEqual(clipboard.written, ['hello'])
+  assert.equal($('#c').classList.contains('h-copied'), true)
+})
+
+test('h-copy: when nothing can copy, the link is followed to its fallback page', async () => {
+  clipboard.secure = false
+  mount('<a id="c" href="/copy/abc" h-copy="x">Copy</a>')
+  assert.equal(click($('#c')).defaultPrevented, false, 'no copy command either: the browser follows the link')
+  clipboard.secure = true
+  clipboard.fail = true
+  assert.equal(click($('#c')).defaultPrevented, true)
+  await tick()
+  assert.equal(captured.redirect, 'http://localhost/copy/abc', 'a refused clipboard falls back to the page')
+  assert.equal($('#c').classList.contains('h-copied'), false)
+})
+
+test('h-copy: a copy from a menu item closes its h-dismiss menu', async () => {
+  mount('<details id="m" h-dismiss open><summary>⋮</summary><div role="menu"><a id="c" role="menuitem" href="/copy/abc" h-copy="text">Copy text</a></div></details>')
+  click($('#c'))
+  await tick()
+  assert.equal($('#m').hasAttribute('open'), false)
+})
+
+test('h-copy: inside h-ignore it does nothing', () => {
+  mount('<div h-ignore><a id="c" href="/copy/abc" h-copy="x">Copy</a></div>')
+  assert.equal(click($('#c')).defaultPrevented, false)
+  assert.deepEqual(clipboard.written, [])
+})

@@ -7,6 +7,16 @@ versions may include breaking changes).
 
 Entries for 0.1.0 to 0.6.0 are reconstructed from commit history and are approximate.
 
+## [0.17.0] - 2026-12-11
+
+Copy to the clipboard without app script, and menus that close the moment you choose. The bundle grows to 7,348 B gzipped. Nothing changes for pages that don't use `h-copy` or menu roles.
+
+### Added
+- **`h-copy="<text>"`: copy to the clipboard.** A click copies the value instead of following the element's link or submitting, so a link to a page showing the text is the JS-off fallback. It uses the async clipboard in a secure context and the copy command elsewhere, and follows the link when neither works. A successful copy adds `h-copied` for two seconds, fires `h:copied`, and closes the menu when it came from a menu item.
+
+### Changed
+- **Choosing a menu item closes its `h-dismiss` menu.** A click on an element with `role="menuitem"`, `menuitemcheckbox` or `menuitemradio` inside an open `h-dismiss` `<details>` now closes it, as the ARIA menu pattern does, so a choice reads as made the moment it's clicked instead of when its request returns. The close waits until the click has been handled, so the item's form still submits and its `h-optimistic` class still lands; a click whose default is prevented leaves the menu open. Other clicks inside the menu still leave it open.
+
 ## [0.16.0] - 2026-12-07
 
 Three opt-in interaction attributes that let a shared design work without app-specific script. Each needs no request and falls back to plain HTML with JS off. The bundle grows to 6,985 B gzipped.
