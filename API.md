@@ -182,6 +182,7 @@ intent (pick a fragment), different layer: the server dictating it from the resp
 | `h-contextmenu` | any | The `id` of a popover that right-click opens at the pointer, instead of the browser's menu. See [Context menus](#context-menus-h-contextmenu). |
 | `h-key` | any | Keyboard shortcuts that click the element (or focus it, for a form field), in `aria-keyshortcuts` syntax. See [Keyboard shortcuts](#keyboard-shortcuts-h-key). |
 | `h-copy` | any | On click, copy the value to the clipboard instead of following the link or submitting. No request. See [Copy to clipboard](#copy-to-clipboard-h-copy). |
+| `h-back` | `<a>` | On click, go back a page when that page is this app's; otherwise follow the link. No request when it goes back. See [Back links](#back-links-h-back). |
 
 ### History
 
@@ -789,6 +790,22 @@ With JS off there is no scroll state, so the pill shows whenever it is rendered;
 - Inside `[h-ignore]` it does nothing.
 
 **Degradation:** with JS off the link opens the fallback page.
+
+### Back links (`h-back`)
+
+`h-back` on a link makes it a Back button inside the page. When the page before this one is a page of this app, a click goes back to it, as the browser's Back button does, with its place and history intact. Otherwise it follows its `href`, so give the link the page to go up to, such as the home page.
+
+```html
+<a href="/" h-back>‹ Back</a>
+```
+
+- The page before counts as this app's when HelmJS navigated from it (a boosted link or a pushed URL), or when it linked here on the same origin.
+- A first page, one opened from a shared link or in a new tab, follows its `href`.
+- A click with a modifier key (Ctrl, Cmd, Shift, Alt) is left to the browser, so it can open the `href` in a new tab.
+- Each history entry HelmJS writes records this in `HState.back`.
+- Inside `[h-ignore]` it does nothing.
+
+**Degradation:** with JS off the link opens its `href`.
 
 ---
 

@@ -45,6 +45,8 @@ export interface HState {
   swap: SwapStrategy
   select: string | null
   title: string
+  /** Whether the entry before this one is a page of this app (h-back). */
+  back?: boolean
 }
 
 // Internal-only property names end in `_`: the build mangles exactly those, so
@@ -233,8 +235,14 @@ const fetchHtml = async (url: string, tgt: string): Promise<[string, string]> =>
   return splitTitle(await r.text())
 }
 
-const hstate = (url: string, target: string | null, swap: SwapStrategy, select: string | null): HState =>
-  ({ h: true, url, target, swap, select, title: document.title })
+// `push`: a new entry, so the one before it is this app's page; a replaced
+// entry keeps what the current one knew.
+const hstate = (url: string, target: string | null, swap: SwapStrategy, select: string | null, push: boolean): HState =>
+  ({ h: true, url, target, swap, select, title: document.title, back: push || canGoBack() })
+
+// Whether the history entry before this one is a page of this app, so going
+// back stays in it (h-back).
+const canGoBack = () => !!(history.state as HState | null)?.back
 
 // "event mod mod:value", where a value may itself contain ':'.
 const parseTrigger = (str: string): [string, Map<string, string>] => {
@@ -346,7 +354,7 @@ const navigate = async (url: string): Promise<void> => {
     const [html, title] = await fetchHtml(url, 'body')
     doSwap(document.body, selectFragment(html, 'body'), 'inner')
     if (title) document.title = title
-    history.pushState(hstate(url, 'body', 'inner', 'body'), '', url)
+    history.pushState(hstate(url, 'body', 'inner', 'body', true), '', url)
   } catch { location.href = url }
 }
 
@@ -360,8 +368,10 @@ const findMethod = (el: Element): { method: HttpMethod; action: string } | null 
   // Boosted links and forms stay native when the browser should handle them:
   // a new tab or window, a download, an in-page anchor, or another origin. An
   // h-copy element's click belongs to h-copy; its link is only the fallback.
+  // An h-back link that can go back does, so it isn't fetched either.
   const native = (u: string) =>
-    has(el, 'target') || has(el, 'download') || has(el, 'h-copy') || u[0] === '#' || !sameOrigin(u)
+    has(el, 'target') || has(el, 'download') || has(el, 'h-copy') || u[0] === '#' || !sameOrigin(u) ||
+    (has(el, 'h-back') && canGoBack())
   if (has(el, 'h-get') || (boost && isA)) {
     // URL source: href (links) / action (forms), both of which degrade with JS off,
     // or h-get's own value on any other element (JS-only; e.g. polling live regions).
@@ -690,7 +700,7 @@ const init = (el: Element): void => {
         const pushUrl = pick(H('H-Push-Url'), src('h-push-url'), autoPush)
         const navUrl = pushUrl || pick(H('H-Replace-Url'), src('h-replace-url'), false)
         if (navUrl && sameOrigin(navUrl))
-          history[pushUrl ? 'pushState' : 'replaceState'](hstate(navUrl, histTarget, c.swap, selSel || null), '', navUrl)
+          history[pushUrl ? 'pushState' : 'replaceState'](hstate(navUrl, histTarget, c.swap, selSel || null, !!pushUrl), '', navUrl)
       }
       await apply(res, got.text_, url, true)
     } catch (error) {
@@ -1051,9 +1061,25 @@ document.addEventListener('click', (e) => {
   }
 }, true)
 
+// h-back: a link that goes back a page, as the browser's Back button does, when
+// that page is this app's: one helmjs navigated from, or one that linked here.
+// Otherwise (a shared link, a new tab, JS off) it follows its href, which names
+// the page to go up to. A click with a modifier key stays the browser's.
+document.addEventListener('click', (e) => {
+  const el = (e.target as Element).closest?.('a[h-back]')
+  if (!el || ignore(el) || e.defaultPrevented || e.button !== 0) return
+  if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || !canGoBack()) return
+  e.preventDefault()
+  history.back()
+})
+
 // Seed the first history entry so going back to it reloads; keep any state an
-// app (or an earlier helmjs entry, after a reload) already put there.
-if (!history.state) history.replaceState(hstate(location.href, null, 'inner', null), '')
+// app (or an earlier helmjs entry, after a reload) already put there. A page
+// another page of this app linked to can go back to it.
+const cameFromHere = () => {
+  try { return document.referrer !== '' && sameOrigin(document.referrer) && new URL(document.referrer).href !== location.href } catch { return false }
+}
+if (!history.state) history.replaceState(hstate(location.href, null, 'inner', null, cameFromHere()), '')
 
 // Restore a helmjs history entry by re-fetching it from the server. Only
 // idempotent swaps (inner/outer/morph) can be replayed; anything else, a missing
