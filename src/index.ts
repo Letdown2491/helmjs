@@ -905,7 +905,6 @@ const observer = new MutationObserver(recs => {
 })
 
 const start = () => { observer.observe(root, { childList: true, subtree: true }); process(document.body) }
-document.readyState === 'loading' ? document.addEventListener('DOMContentLoaded', start) : start()
 
 document.addEventListener('h:process', (e) => process(e.target as Node))
 document.addEventListener('h:error', (e) => revert(e.target as Element))
@@ -1075,3 +1074,8 @@ addEventListener('popstate', async (e) => {
     doSwap(target, html, s.swap)
   } catch { location.reload() }
 })
+
+// Wire the page last, once everything above is defined: a deferred script runs
+// after parsing, so the first HTML is wired at once, and every attribute's code
+// (h-scroll-up's, h-key's) must exist by then.
+document.readyState === 'loading' ? document.addEventListener('DOMContentLoaded', start) : start()
