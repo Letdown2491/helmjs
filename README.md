@@ -160,6 +160,7 @@ Every requesting element must resolve to a **working native control** when JS is
 | Context menus | `h-contextmenu="menu-id"` (right-click opens a popover) |
 | Keyboard shortcuts | `h-key="n"`, `h-key="Control+k /"` |
 | Copy to clipboard | `h-copy="text"` on a link to a page showing it |
+| Back links | `h-back` on a link to the page to go up to |
 | Multi-element updates | `h-oob="true"` |
 | Server-driven control | `H-Retarget`, `H-Reswap`, `H-Push-Url`, `H-Redirect`, … (response headers) |
 | Progressive enhancement | `<body h-boost>` upgrades plain `<a>`/`<form>` |
@@ -217,7 +218,7 @@ client-side interaction/UX rather than application-state transitions, and have n
 sensible HATEOAS equivalent:
 
 - **`h-trigger`** (when to fire), **`h-sync`** (abort/drop coordination),
-  **`h-confirm`**, **`h-indicator`**, **`h-busy`**, **`h-disable`**, **`h-scroll`**, **`h-focus`**, **`h-reset`**, **`h-dismiss`**, **`h-scroll-up`**, **`h-contextmenu`**, **`h-key`**, **`h-copy`**:
+  **`h-confirm`**, **`h-indicator`**, **`h-busy`**, **`h-disable`**, **`h-scroll`**, **`h-focus`**, **`h-reset`**, **`h-dismiss`**, **`h-scroll-up`**, **`h-contextmenu`**, **`h-key`**, **`h-copy`**, **`h-back`**:
   these describe browser behavior *around* a transition, not the transition itself.
   Encoding them in the response would add weight without making the system more RESTful.
 - **Polling (`h-trigger="every Ns"`)** and **`h-sse`** are real-time transports with

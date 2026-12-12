@@ -7,6 +7,13 @@ versions may include breaking changes).
 
 Entries for 0.1.0 to 0.6.0 are reconstructed from commit history and are approximate.
 
+## [0.18.0] - Unreleased
+
+A Back link that goes back. The bundle grows to 7,504 B gzipped. Nothing changes for pages that don't use `h-back`.
+
+### Added
+- **`h-back`: a Back link inside the page.** When the page before is this app's, a click goes back to it as the browser's Back button does, keeping its place. On a first page, a shared link or a new tab it follows its `href`, which names the page to go up to, and with JS off it is a plain link. Each history entry records whether the page before it is this app's, in the new `HState.back`.
+
 ## [0.17.3] - 2026-12-12
 
 ### Fixed

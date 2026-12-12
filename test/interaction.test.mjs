@@ -234,3 +234,52 @@ test('h-copy: on a boosted page the copy stands, with no request to the fallback
   await tick()
   assert.equal(captured.redirect, 'http://localhost/copy/abc', 'a failed copy still reaches the fallback page')
 })
+
+// ---------------------------------------------------------------------------
+// h-back
+// ---------------------------------------------------------------------------
+
+import { setRouter } from './harness.mjs'
+
+const atPage = (back) => history.replaceState({ h: true, url: 'http://localhost/now', target: null, swap: 'inner', select: null, title: '', back }, '')
+
+test('h-back: goes back when the page before is this app\'s, without fetching its href', async () => {
+  atPage(true)
+  mount('<div h-boost><a id="b" href="/" h-back>Back</a></div>')
+  assert.equal(click($('#b')).defaultPrevented, true)
+  await tick()
+  assert.equal(captured.backs, 1)
+  assert.equal(captured.fetches.length, 0)
+})
+
+test('h-back: on a first page it follows its href, boosted as any link', async () => {
+  atPage(false)
+  setRouter(() => ({ body: '<p>Home</p>' }))
+  mount('<div h-boost><a id="b" href="/" h-back>Back</a></div>')
+  click($('#b'))
+  await tick()
+  assert.equal(captured.backs, 0)
+  assert.equal(captured.fetches[0]?.url, '/')
+})
+
+test('h-back: a click with a modifier key stays the browser\'s', () => {
+  atPage(true)
+  mount('<a id="b" href="/" h-back>Back</a>')
+  const e = new window.MouseEvent('click', { bubbles: true, cancelable: true, button: 0, ctrlKey: true })
+  $('#b').dispatchEvent(e)
+  assert.equal(e.defaultPrevented, false)
+  assert.equal(captured.backs, 0)
+})
+
+test('h-back: a boosted navigation records that the page before is this app\'s; a replace keeps what was known', async () => {
+  atPage(false)
+  setRouter(() => ({ body: '<p>About</p>' }))
+  mount('<div h-boost><a id="a" href="/about">About</a></div>')
+  click($('#a'))
+  await tick()
+  assert.equal(captured.pushed.at(-1)?.state.back, true)
+  atPage(false)
+  mount('<div h-get="/x" h-trigger="load" h-replace-url="/x?y=1" h-swap="none"></div>')
+  await tick()
+  assert.equal(captured.replaced.at(-1)?.state.back, false)
+})

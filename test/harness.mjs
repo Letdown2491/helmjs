@@ -11,7 +11,7 @@ const dom = new JSDOM(`<!DOCTYPE html><html><head></head><body>${globalThis.helm
 const { window } = dom
 
 // Captured navigation side effects (assert these instead of really navigating).
-export const captured = { redirect: null, reloaded: false, pushed: [], replaced: [], fetches: [] }
+export const captured = { redirect: null, reloaded: false, pushed: [], replaced: [], fetches: [], backs: 0 }
 
 // fetch router: each test assigns `routes(url, opts) => { status?, headers?, body? }`.
 export let router = () => ({ body: '' })
@@ -54,6 +54,7 @@ globalThis.history = {
   get state() { return realHistory.state },
   pushState(s, t, u) { captured.pushed.push({ state: s, url: u }); try { realHistory.pushState(s, t, u) } catch {} },
   replaceState(s, t, u) { captured.replaced.push({ state: s, url: u }); try { realHistory.replaceState(s, t, u) } catch {} },
+  back() { captured.backs++ },
 }
 
 // Expose the DOM + classes the bundle references via bare globals.
@@ -124,6 +125,7 @@ export function reset() {
   captured.pushed.length = 0
   captured.replaced.length = 0
   captured.fetches.length = 0
+  captured.backs = 0
   observers.length = 0
   sources.length = 0
   Object.assign(clipboard, { secure: true, api: true, fail: false, exec: false, written: [] })
