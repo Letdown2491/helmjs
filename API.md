@@ -181,6 +181,7 @@ intent (pick a fragment), different layer: the server dictating it from the resp
 | `h-scroll-up` | any | Set a class (the value, else `h-scroll-up`) while the page is scrolled away from the top and the last scroll went up. See [Back-to-top](#back-to-top-h-scroll-up). |
 | `h-contextmenu` | any | The `id` of a popover that right-click opens at the pointer, instead of the browser's menu. See [Context menus](#context-menus-h-contextmenu). |
 | `h-key` | any | Keyboard shortcuts that click the element (or focus it, for a form field), in `aria-keyshortcuts` syntax. See [Keyboard shortcuts](#keyboard-shortcuts-h-key). |
+| `h-copy` | any | On click, copy the value to the clipboard instead of following the link or submitting. No request. See [Copy to clipboard](#copy-to-clipboard-h-copy). |
 
 ### History
 
@@ -773,6 +774,22 @@ With JS off there is no scroll state, so the pill shows whenever it is rendered;
 
 **Degradation:** with JS off the shortcuts do nothing and the links and buttons work as usual.
 
+### Copy to clipboard (`h-copy`)
+
+`h-copy` copies its value to the clipboard when the element is clicked, instead of following its link or submitting its form. Make the element a link to a page that shows the same text ready to select, and that page is the fallback.
+
+```html
+<a href="/posts/abc/id" h-copy="note1abc…" role="menuitem">Copy post ID</a>
+```
+
+- The async clipboard is used where the page is a secure context (HTTPS, `localhost`, and `.onion` in Tor Browser). Elsewhere, such as plain HTTP on a LAN address, the older copy command is tried.
+- If neither can copy, the click goes ahead: the link opens its fallback page.
+- On success the element gets the `h-copied` class for two seconds, and fires `h:copied` (bubbling, `detail: { text }`), so the page can show "Copied".
+- A copy from a menu item (`role="menuitem"`) closes its `h-dismiss` menu or `h-contextmenu` popover, as choosing any other item does.
+- Inside `[h-ignore]` it does nothing.
+
+**Degradation:** with JS off the link opens the fallback page.
+
 ---
 
 ## Events
@@ -791,6 +808,7 @@ HelmJS dispatches custom events throughout the request lifecycle. All of them bu
 | `h:error` | None | `{ cfg, response, html }` or `{ cfg, error }` | Request failed, HTTP 4xx/5xx, or a setup problem such as an invalid selector. `cfg` is absent if the request failed before it was built. |
 | `h:busy` | None | `{}` | Dispatched on `<html>` when the first request goes in flight (the `0`→`1` edge). See [Global busy state](#global-busy-state-data-h-busy). |
 | `h:idle` | None | `{}` | Dispatched on `<html>` when the last in-flight request settles (the `1`→`0` edge). |
+| `h:copied` | None | `{ text }` | An `h-copy` element copied its text to the clipboard. |
 
 `h:swapped` and `h:error` fire on the element that made the request. If that element has left the page by then (it swapped itself out, or a navigation removed it), the event is dispatched on `<html>` as well, so document-level listeners always see it.
 
@@ -903,6 +921,7 @@ newContent.dispatchEvent(new CustomEvent('h:process', { bubbles: true }))
 | `h-loading` | Indicator element | Added during request, removed after. |
 | `h-disabled` | `<a>` elements | Added during mutation requests to indicate disabled state. |
 | `h-active` | `[role=option]` | Added to the highlighted `h-combobox` suggestion (keyboard nav). |
+| `h-copied` | `[h-copy]` element | Added for two seconds after a successful copy. |
 
 ### Styling Example
 

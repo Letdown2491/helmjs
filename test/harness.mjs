@@ -67,6 +67,24 @@ globalThis.window = window
 for (const k of ['addEventListener', 'removeEventListener', 'scrollTo']) globalThis[k] = (...a) => window[k](...a)
 for (const k of ['scrollY', 'innerWidth', 'innerHeight']) Object.defineProperty(globalThis, k, { configurable: true, get: () => window[k] })
 
+// The clipboard: tests set `clipboard.secure` (isSecureContext), `clipboard.api`
+// (whether navigator.clipboard exists), `clipboard.fail` (writeText rejects) and
+// `clipboard.exec` (document.execCommand('copy')'s answer); `clipboard.written`
+// records what was copied either way.
+export const clipboard = { secure: true, api: true, fail: false, exec: false, written: [] }
+Object.defineProperty(globalThis, 'isSecureContext', { configurable: true, get: () => clipboard.secure })
+Object.defineProperty(globalThis.navigator, 'clipboard', {
+  configurable: true,
+  get: () => clipboard.api ? {
+    writeText: (t) => clipboard.fail ? Promise.reject(new Error('denied')) : (clipboard.written.push(t), Promise.resolve()),
+  } : undefined,
+})
+window.document.execCommand = (cmd) => {
+  if (cmd !== 'copy' || !clipboard.exec) return false
+  clipboard.written.push(window.document.activeElement?.value)
+  return true
+}
+
 // jsdom has neither IntersectionObserver nor EventSource. These stubs record
 // every instance so tests can drive them: `io.enter(el)` reports an
 // intersection, `es.open()` / `es.send(type, data)` drive a stream.
@@ -106,6 +124,7 @@ export function reset() {
   captured.fetches.length = 0
   observers.length = 0
   sources.length = 0
+  Object.assign(clipboard, { secure: true, api: true, fail: false, exec: false, written: [] })
 }
 
 // Insert HTML into <body> and initialize HelmJS on it deterministically.

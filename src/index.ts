@@ -991,6 +991,57 @@ document.addEventListener('keydown', (e) => {
   }
 })
 
+// h-copy="<text>": a click copies the text to the clipboard instead of following
+// the element's link or submitting its form, so a link to a page that shows the
+// text ready to select is the JS-off fallback. The async clipboard needs a
+// secure context; elsewhere (http on a LAN address) the older copy command is
+// tried. If neither works the click goes ahead as normal, to that fallback. On
+// success the element gets `h-copied` for two seconds and fires `h:copied`
+// (bubbling, detail: { text }), for a "Copied" note.
+const copied = (el: Element, text: string) => {
+  // A copy from a menu item is a choice made: close its menu, as other items do.
+  if (el.matches(MENU_ITEM)) {
+    el.closest('details[h-dismiss]')?.removeAttribute('open')
+    const pop = el.closest<HTMLElement>('[popover]')
+    if (pop?.matches(':popover-open')) pop.hidePopover()
+  }
+  el.classList.add('h-copied')
+  setTimeout(() => el.classList.remove('h-copied'), 2000)
+  el.dispatchEvent(new CustomEvent('h:copied', { bubbles: true, detail: { text } }))
+}
+const execCopy = (text: string): boolean => {
+  const ta = document.createElement('textarea')
+  ta.value = text
+  ta.setAttribute('readonly', '')
+  ta.style.position = 'fixed'
+  ta.style.opacity = '0'
+  const was = document.activeElement as HTMLElement | null
+  document.body.append(ta)
+  ta.focus()
+  ta.select()
+  let ok = false
+  try { ok = document.execCommand('copy') } catch { ok = false }
+  ta.remove()
+  was?.focus?.()
+  return ok
+}
+document.addEventListener('click', (e) => {
+  const el = (e.target as Element).closest?.('[h-copy]')
+  if (!el || ignore(el) || e.defaultPrevented || e.button !== 0) return
+  const text = attr(el, 'h-copy')
+  const href = el.matches('a[href]') ? (el as HTMLAnchorElement).href : null
+  if (navigator.clipboard?.writeText && isSecureContext) {
+    e.preventDefault()
+    navigator.clipboard.writeText(text).then(() => copied(el, text), () => {
+      if (execCopy(text)) copied(el, text)
+      else if (href) location.href = href
+    })
+  } else if (execCopy(text)) {
+    e.preventDefault()
+    copied(el, text)
+  }
+}, true)
+
 // Seed the first history entry so going back to it reloads; keep any state an
 // app (or an earlier helmjs entry, after a reload) already put there.
 if (!history.state) history.replaceState(hstate(location.href, null, 'inner', null), '')

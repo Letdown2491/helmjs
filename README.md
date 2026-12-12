@@ -159,6 +159,7 @@ Every requesting element must resolve to a **working native control** when JS is
 | Back-to-top pills | `h-scroll-up` (a class while the page scrolls up, away from the top) |
 | Context menus | `h-contextmenu="menu-id"` (right-click opens a popover) |
 | Keyboard shortcuts | `h-key="n"`, `h-key="Control+k /"` |
+| Copy to clipboard | `h-copy="text"` on a link to a page showing it |
 | Multi-element updates | `h-oob="true"` |
 | Server-driven control | `H-Retarget`, `H-Reswap`, `H-Push-Url`, `H-Redirect`, … (response headers) |
 | Progressive enhancement | `<body h-boost>` upgrades plain `<a>`/`<form>` |
@@ -216,7 +217,7 @@ client-side interaction/UX rather than application-state transitions, and have n
 sensible HATEOAS equivalent:
 
 - **`h-trigger`** (when to fire), **`h-sync`** (abort/drop coordination),
-  **`h-confirm`**, **`h-indicator`**, **`h-busy`**, **`h-disable`**, **`h-scroll`**, **`h-focus`**, **`h-reset`**, **`h-dismiss`**, **`h-scroll-up`**, **`h-contextmenu`**, **`h-key`**:
+  **`h-confirm`**, **`h-indicator`**, **`h-busy`**, **`h-disable`**, **`h-scroll`**, **`h-focus`**, **`h-reset`**, **`h-dismiss`**, **`h-scroll-up`**, **`h-contextmenu`**, **`h-key`**, **`h-copy`**:
   these describe browser behavior *around* a transition, not the transition itself.
   Encoding them in the response would add weight without making the system more RESTful.
 - **Polling (`h-trigger="every Ns"`)** and **`h-sse`** are real-time transports with
@@ -247,7 +248,7 @@ design choices:
 
 ## Size
 
-7KB gzipped (17KB minified), zero runtime dependencies. The bulk buys the full server-driven control surface: the response headers above, which are what make the **server** the engine of state transitions rather than the client, plus `h-boost`, morph, prefetch, and the same-origin security hardening on response-driven navigation. Absent any `H-*` header, behavior is unchanged.
+7KB gzipped (18KB minified), zero runtime dependencies. The bulk buys the full server-driven control surface: the response headers above, which are what make the **server** the engine of state transitions rather than the client, plus `h-boost`, morph, prefetch, and the same-origin security hardening on response-driven navigation. Absent any `H-*` header, behavior is unchanged.
 
 Every byte is squeezed at build time: esbuild bundles and minifies, terser runs a second compression pass, internal property names are mangled, and zopfli writes the gzip (smaller than `gzip -9`, and reproducible). Serve `dist/helm.js.gz` with `Content-Encoding: gzip` to ship exactly those bytes.
 
