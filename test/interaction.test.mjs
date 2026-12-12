@@ -75,6 +75,21 @@ test('h-contextmenu: Shift+right-click, a missing popover, and no Popover API al
   assert.equal(rightClick($('#c')).defaultPrevented, false)
 })
 
+test('h-contextmenu: with the button still held (Linux, macOS) the menu opens when it is released', async () => {
+  // Opening it while the button is down would let the release light-dismiss it.
+  mount('<article id="card" h-contextmenu="card-menu">note</article><div id="card-menu" popover>menu</div>')
+  const menu = popover($('#card-menu'))
+  assert.equal(rightClick($('#card'), { buttons: 2 }).defaultPrevented, true, 'the browser menu stays shut')
+  assert.equal(menu.shown, 0, 'not while the button is down')
+  doc.dispatchEvent(new window.MouseEvent('pointerup', { bubbles: true, button: 2 }))
+  await tick()
+  assert.equal(menu.shown, 1)
+  assert.equal(menu.style.left, '40px')
+  doc.dispatchEvent(new window.MouseEvent('pointerup', { bubbles: true, button: 2 }))
+  await tick()
+  assert.equal(menu.shown, 1, 'a later release opens nothing more')
+})
+
 test('h-contextmenu: a keyboard-opened menu (no pointer position) opens under the element', () => {
   mount('<button id="t" h-contextmenu="m">t</button><div id="m" popover>m</div>')
   const menu = popover($('#m'))

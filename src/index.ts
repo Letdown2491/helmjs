@@ -960,12 +960,20 @@ document.addEventListener('contextmenu', (e) => {
   const menu = t && !e.shiftKey && !ignore(t) && document.getElementById(attr(t, 'h-contextmenu'))
   if (!menu || !menu.showPopover) return
   e.preventDefault()
-  const r = t.getBoundingClientRect(), s = menu.style
-  s.margin = '0'
-  s.inset = 'auto'
-  menu.showPopover()
-  s.left = Math.max(0, Math.min(e.clientX || r.left, innerWidth - menu.offsetWidth)) + 'px'
-  s.top = Math.max(0, Math.min(e.clientY || r.bottom, innerHeight - menu.offsetHeight)) + 'px'
+  const open = () => {
+    const r = t.getBoundingClientRect(), s = menu.style
+    s.margin = '0'
+    s.inset = 'auto'
+    menu.showPopover()
+    s.left = Math.max(0, Math.min(e.clientX || r.left, innerWidth - menu.offsetWidth)) + 'px'
+    s.top = Math.max(0, Math.min(e.clientY || r.bottom, innerHeight - menu.offsetHeight)) + 'px'
+  }
+  // Linux and macOS fire contextmenu while the button is still down. A popover
+  // opened then is light-dismissed by the release, since the press began
+  // outside it, so wait for the release (Windows fires after it, and a
+  // keyboard-opened menu has no button).
+  if (e.buttons) document.addEventListener('pointerup', () => setTimeout(open), { once: true, capture: true })
+  else open()
 })
 
 // h-key="<shortcuts>": keyboard shortcuts for links and buttons, in the
