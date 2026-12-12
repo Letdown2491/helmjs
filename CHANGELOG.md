@@ -7,6 +7,11 @@ versions may include breaking changes).
 
 Entries for 0.1.0 to 0.6.0 are reconstructed from commit history and are approximate.
 
+## [0.17.1] - 2026-12-12
+
+### Fixed
+- **`h-copy` on a boosted page.** Under `h-boost`, a copy link copied its text and then also loaded its fallback page. Boost now leaves an `h-copy` link or form to `h-copy`, so the copy stands, and a copy that fails still reaches the fallback page. The bundle is 7,350 B gzipped.
+
 ## [0.17.0] - 2026-12-11
 
 Copy to the clipboard without app script, and menus that close the moment you choose. The bundle grows to 7,348 B gzipped. Nothing changes for pages that don't use `h-copy` or menu roles.

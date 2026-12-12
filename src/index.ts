@@ -358,8 +358,10 @@ const findMethod = (el: Element): { method: HttpMethod; action: string } | null 
   const tag = el.tagName, isA = tag === 'A', isForm = tag === 'FORM'
   const boost = boosted(el)
   // Boosted links and forms stay native when the browser should handle them:
-  // a new tab or window, a download, an in-page anchor, or another origin.
-  const native = (u: string) => has(el, 'target') || has(el, 'download') || u[0] === '#' || !sameOrigin(u)
+  // a new tab or window, a download, an in-page anchor, or another origin. An
+  // h-copy element's click belongs to h-copy; its link is only the fallback.
+  const native = (u: string) =>
+    has(el, 'target') || has(el, 'download') || has(el, 'h-copy') || u[0] === '#' || !sameOrigin(u)
   if (has(el, 'h-get') || (boost && isA)) {
     // URL source: href (links) / action (forms), both of which degrade with JS off,
     // or h-get's own value on any other element (JS-only; e.g. polling live regions).
