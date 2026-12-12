@@ -7,6 +7,11 @@ versions may include breaking changes).
 
 Entries for 0.1.0 to 0.6.0 are reconstructed from commit history and are approximate.
 
+## [0.17.3] - 2026-12-12
+
+### Fixed
+- **Start-up with `h-scroll-up` in the first HTML.** A deferred script wires the page as soon as it runs, and it did so before `h-scroll-up`'s code was defined, so an `h-scroll-up` element in the page's first HTML threw. Everything set up after that point was lost: Escape closing `h-dismiss` menus, `h-contextmenu`, `h-key` and `h-copy`. HelmJS now wires the page only after all of its code is defined. The bundle is 7,391 B gzipped.
+
 ## [0.17.2] - 2026-12-12
 
 ### Fixed

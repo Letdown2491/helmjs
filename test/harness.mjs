@@ -3,7 +3,9 @@
 // then imports the built bundle (dist/helm.js) once for its side effects.
 import { JSDOM } from 'jsdom'
 
-const dom = new JSDOM('<!DOCTYPE html><html><head></head><body></body></html>', {
+// A test file can set globalThis.helmTestBody before importing this harness,
+// for a page whose first HTML is already there when the bundle runs.
+const dom = new JSDOM(`<!DOCTYPE html><html><head></head><body>${globalThis.helmTestBody ?? ''}</body></html>`, {
   url: 'http://localhost/',
 })
 const { window } = dom
