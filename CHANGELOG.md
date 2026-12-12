@@ -7,6 +7,11 @@ versions may include breaking changes).
 
 Entries for 0.1.0 to 0.6.0 are reconstructed from commit history and are approximate.
 
+## [0.17.2] - 2026-12-12
+
+### Fixed
+- **`h-contextmenu` on Linux and macOS.** There, `contextmenu` fires while the right button is still down, so the popover opened and the button's release light-dismissed it at once. The menu now opens when the button is released. Windows, which fires after the release, and menus opened from the keyboard open at once as before. The bundle is 7,386 B gzipped.
+
 ## [0.17.1] - 2026-12-12
 
 ### Fixed
