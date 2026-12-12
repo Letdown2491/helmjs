@@ -207,3 +207,15 @@ test('h-copy: inside h-ignore it does nothing', () => {
   assert.equal(click($('#c')).defaultPrevented, false)
   assert.deepEqual(clipboard.written, [])
 })
+
+test('h-copy: on a boosted page the copy stands, with no request to the fallback page', async () => {
+  mount('<div h-boost><a id="c" href="/copy/abc" h-copy="note1abc">Copy</a></div>')
+  assert.equal(click($('#c')).defaultPrevented, true)
+  await tick()
+  assert.deepEqual(clipboard.written, ['note1abc'])
+  assert.deepEqual(captured.fetches, [], 'the boosted link is left to h-copy')
+  clipboard.fail = true
+  click($('#c'))
+  await tick()
+  assert.equal(captured.redirect, 'http://localhost/copy/abc', 'a failed copy still reaches the fallback page')
+})
